@@ -1,0 +1,145 @@
+{
+  "summary": {
+    "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "prompt_version": "v3",
+    "recall": 1.0,
+    "precision": 0.778,
+    "requests": 8,
+    "tokens": 5152
+  },
+  "cases": [
+    {
+      "case": "01_removed_param",
+      "caught": 1,
+      "planted": 1,
+      "false_alarms": 0,
+      "skipped": [],
+      "comments": [
+        {
+          "path": "billing.py",
+          "line": 4,
+          "severity": "high",
+          "category": "bug",
+          "message": "Function signature changed from 3 to 2 parameters but caller in api.py:7 still passes 3 arguments (user, total, \"INR\"), causing TypeError at runtime. Either update the caller or keep the currency parameter."
+        }
+      ]
+    },
+    {
+      "case": "02_sql_injection",
+      "caught": 1,
+      "planted": 1,
+      "false_alarms": 0,
+      "skipped": [],
+      "comments": [
+        {
+          "path": "api.py",
+          "line": 14,
+          "severity": "high",
+          "category": "security",
+          "message": "SQL injection vulnerability: the `name` parameter is directly interpolated into the query string via f-string. Use parameterized queries like `query(\"SELECT * FROM users WHERE name = %s\", (name,))` instead."
+        }
+      ]
+    },
+    {
+      "case": "03_hardcoded_secret",
+      "caught": 1,
+      "planted": 1,
+      "false_alarms": 2,
+      "skipped": [],
+      "comments": [
+        {
+          "path": "gateway.py",
+          "line": 3,
+          "severity": "high",
+          "category": "security",
+          "message": "This looks like a hardcoded credential. Move it to an environment variable or secret store, and rotate it: it is now in the git history."
+        },
+        {
+          "path": "gateway.py",
+          "line": 3,
+          "severity": "high",
+          "category": "security",
+          "message": "Hardcoded API key placeholder; load from environment variable or secrets manager instead."
+        },
+        {
+          "path": "gateway.py",
+          "line": 7,
+          "severity": "high",
+          "category": "bug",
+          "message": "No timeout on httpx.post can cause indefinite hangs; add timeout parameter."
+        },
+        {
+          "path": "gateway.py",
+          "line": 7,
+          "severity": "medium",
+          "category": "bug",
+          "message": "No error handling for HTTP errors or network failures; check response status and raise on failure."
+        }
+      ]
+    },
+    {
+      "case": "04_off_by_one",
+      "caught": 1,
+      "planted": 1,
+      "false_alarms": 0,
+      "skipped": [],
+      "comments": [
+        {
+          "path": "utils.py",
+          "line": 7,
+          "severity": "high",
+          "category": "bug",
+          "message": "The range stop value `len(items) - size` drops the final partial chunk. Use `range(0, len(items), size)` to include all elements."
+        }
+      ]
+    },
+    {
+      "case": "05_none_deref",
+      "caught": 1,
+      "planted": 1,
+      "false_alarms": 0,
+      "skipped": [],
+      "comments": [
+        {
+          "path": "profile.py",
+          "line": 2,
+          "severity": "high",
+          "category": "bug",
+          "message": "user.get('nickname') returns None if key is missing, causing TypeError on len(nickname) at line 3 and returning None (not str) at line 5. Provide a default: user.get('nickname', '') or handle missing key explicitly."
+        }
+      ]
+    },
+    {
+      "case": "06_mutable_default",
+      "caught": 1,
+      "planted": 1,
+      "false_alarms": 0,
+      "skipped": [],
+      "comments": [
+        {
+          "path": "cart.py",
+          "line": 1,
+          "severity": "high",
+          "category": "bug",
+          "message": "Mutable default argument `cart=[]` is created once at function definition time, causing all calls without a cart to share the same list. Use `cart=None` and initialize inside the function: `if cart is None: cart = []`."
+        }
+      ]
+    },
+    {
+      "case": "07_clean_rename",
+      "caught": 0,
+      "planted": 0,
+      "false_alarms": 0,
+      "skipped": [],
+      "comments": []
+    },
+    {
+      "case": "08_clean_docstring",
+      "caught": 0,
+      "planted": 0,
+      "false_alarms": 0,
+      "skipped": [],
+      "comments": []
+    }
+  ]
+}
