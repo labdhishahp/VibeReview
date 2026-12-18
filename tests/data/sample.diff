@@ -1,0 +1,32 @@
+diff --git a/app/users.py b/app/users.py
+index 1111111..2222222 100644
+--- a/app/users.py
++++ b/app/users.py
+@@ -10,7 +10,8 @@ def create_user(name, email):
+     user = User(name=name)
+-    user.email = email
++    user.email = email.lower()
++    password = "hunter2"
+     db.add(user)
+--- old comment
++++ new comment
+     return user
+diff --git a/old.py b/old.py
+deleted file mode 100644
+--- a/old.py
++++ /dev/null
+@@ -1,2 +0,0 @@
+-x = 1
+-y = 2
+diff --git a/logo.png b/logo.png
+Binary files a/logo.png and b/logo.png differ
+diff --git a/src/a.py b/src/b.py
+similarity index 90%
+rename from src/a.py
+rename to src/b.py
+--- a/src/a.py
++++ b/src/b.py
+@@ -1 +1 @@
+-print("a")
++print("b")
+\ No newline at end of file

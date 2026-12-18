@@ -1,0 +1,16 @@
+[project]
+name = "vibereview"
+version = "0.1.0"
+description = "AI pull request reviewer: line-level comments, measured usefulness"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx",
+    "pydantic>=2",
+    "python-dotenv",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
