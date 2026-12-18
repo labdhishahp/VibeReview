@@ -41,7 +41,7 @@ def test_run_action_fetches_diff_and_posts_one_review(tmp_path):
     assert [r.url.path for r in api.requests] == ["/repos/o/r/pulls/7", "/repos/o/r/pulls/7/reviews"]
     (payload,) = api.posted()
     assert payload["commit_id"] == "abc" and payload["event"] == "COMMENT"
-    assert [(c["path"], c["line"], c["side"]) for c in payload["comments"]] == [("app/users.py", 11, "RIGHT"), ("src/b.py", 1, "RIGHT")]
+    assert [(c["path"], c["line"], c["side"]) for c in payload["comments"]] == [("app/users.py", 11, "RIGHT")]
     assert "see inline comments" in payload["body"] and "`app/users.py:11`" in body
 
 

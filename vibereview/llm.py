@@ -7,6 +7,7 @@ never retried, so a broken key costs one request, not a retry storm.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
@@ -31,8 +32,10 @@ class Completion:
 
 
 class OpenRouterLLM:
-    def __init__(self, api_key: str, model: str, base_url: str, client: httpx.Client | None = None):
+    def __init__(self, api_key: str, model: str, base_url: str, client: httpx.Client | None = None,
+                 max_output_tokens: int = 4000, reasoning_effort: str = "low"):
         self.model = model
+        self.max_output_tokens, self.reasoning_effort = max_output_tokens, reasoning_effort
         self.url = base_url.rstrip("/") + "/chat/completions"
         self.client = client or httpx.Client(timeout=90)
         self.headers = {"Authorization": f"Bearer {api_key}"}
@@ -42,6 +45,11 @@ class OpenRouterLLM:
             "model": self.model,
             "temperature": 0,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            # JSON mode where the model supports it; review.parse_reply still validates every reply.
+            "response_format": {"type": "json_object"},
+            # Output cap includes the model's hidden reasoning; low effort keeps reviews cheap and fast.
+            "max_tokens": self.max_output_tokens,
+            "reasoning": {"effort": self.reasoning_effort, "exclude": True},
         }
         for attempt in range(retries + 1):
             try:
@@ -75,13 +83,12 @@ class MockLLM:
     model = "mock"
 
     def complete(self, system: str, user: str, retries: int = 2) -> Completion:
-        m = re.search(r"^L(\d+) \+", user, re.M)
+        m = re.search(r"^File: (.+)\n(?:.*\n)*?L(\d+) \+", user, re.M)
         if not m:
             return Completion('{"comments": []}')
-        return Completion(
-            '{"comments": [{"line": %s, "severity": "low", "category": "maintainability", '
-            '"message": "Mock review: set OPENROUTER_API_KEY for real reviews."}]}' % m[1]
-        )
+        return Completion(json.dumps({"comments": [{
+            "path": m[1], "line": int(m[2]), "severity": "low", "category": "maintainability",
+            "message": "Mock review: set OPENROUTER_API_KEY for real reviews."}]}))
 
 
 def from_env() -> OpenRouterLLM | MockLLM:
@@ -91,6 +98,8 @@ def from_env() -> OpenRouterLLM | MockLLM:
     return OpenRouterLLM(
         api_key=key,
         # "or": an Actions variable that is unset arrives as an empty string, not missing.
-        model=os.environ.get("LLM_MODEL") or "meta-llama/llama-3.3-70b-instruct:free",
+        model=os.environ.get("LLM_MODEL") or "z-ai/glm-5.3:free",
         base_url=os.environ.get("LLM_BASE_URL") or "https://openrouter.ai/api/v1",
+        max_output_tokens=int(os.environ.get("LLM_MAX_OUTPUT_TOKENS") or 4000),
+        reasoning_effort=os.environ.get("LLM_REASONING_EFFORT") or "low",
     )

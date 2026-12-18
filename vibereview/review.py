@@ -22,19 +22,22 @@ IGNORED = [
 LOW_RISK = ["tests/*", "test_*", "*_test.*", "*.spec.*", "*.md", "*.txt", "docs/*"]
 MAX_FILE_TOKENS = 6_000
 MAX_TOTAL_TOKENS = 40_000
+# Several files per call: free tiers cap requests per day, not tokens. Small enough
+# that one file's problems are not lost in a long prompt.
+MAX_BATCH_TOKENS = 8_000
 
-SYSTEM = """You are a senior engineer reviewing one file of a pull request.
-Report only real problems in the ADDED lines: bugs, security issues, broken
-callers, performance traps, unclear error handling. No style nits, no praise,
-no restating the code. If nothing is wrong, return an empty list.
+SYSTEM = """You review files from one pull request as a senior engineer.
+Report only real problems in ADDED lines: bugs, security issues, broken callers,
+performance traps, missing error handling. No style nits, praise or summaries.
+Most changes are fine: an empty list is the common, correct answer.
 
-Lines are shown as "L<n> + code" (added), "L<n>   code" (context) and
-"      - code" (removed). Comment only on L<n> numbers of added lines.
+Each file starts with "File: <path>". Lines are "L<n> + code" (added),
+"L<n>   code" (context) and "      - code" (removed). Use the exact path and an
+added line's <n>. Keep each message to one or two sentences: problem, then fix.
 
 Reply with JSON only:
-{"comments": [{"line": <int>, "severity": "high"|"medium"|"low",
-  "category": "bug"|"security"|"performance"|"maintainability",
-  "message": "<one or two sentences: the problem and the fix>"}]}"""
+{"comments": [{"path": "<path>", "line": <int>, "severity": "high"|"medium"|"low",
+  "category": "bug"|"security"|"performance"|"maintainability", "message": "<text>"}]}"""
 
 
 class Comment(BaseModel):
@@ -42,7 +45,7 @@ class Comment(BaseModel):
     line: int
     severity: Literal["high", "medium", "low"]
     category: Literal["bug", "security", "performance", "maintainability"]
-    message: str = Field(min_length=1, max_length=1000)
+    message: str = Field(min_length=1, max_length=600)
 
 
 class ModelReply(BaseModel):
@@ -68,8 +71,12 @@ def risk_order(files: list[FileDiff]) -> list[FileDiff]:
     return sorted(files, key=lambda f: (low_risk(f), -len(f.added)))
 
 
-def build_user_prompt(f: FileDiff) -> str:
-    return f"File: {f.path}\n\n" + "\n".join(f.numbered)
+def file_block(f: FileDiff) -> str:
+    return f"File: {f.path}\n" + "\n".join(f.numbered)
+
+
+def build_user_prompt(files: list[FileDiff]) -> str:
+    return "\n\n".join(file_block(f) for f in files)
 
 
 def parse_reply(text: str) -> list[Comment]:
@@ -80,24 +87,26 @@ def parse_reply(text: str) -> list[Comment]:
     return ModelReply.model_validate(json.loads(m[0])).comments
 
 
-def review_file(f: FileDiff, llm, result: ReviewResult) -> None:
+def review_batch(files: list[FileDiff], llm, result: ReviewResult) -> None:
+    by_path = {f.path: f for f in files}
     try:
-        reply = llm.complete(SYSTEM, build_user_prompt(f))
+        reply = llm.complete(SYSTEM, build_user_prompt(files))
     except LLMAuthError:
-        raise  # a bad key fails the whole review; retrying per file would only repeat it
+        raise  # a bad key fails the whole review; retrying per batch would only repeat it
     except LLMError as e:
-        result.skipped.append(f"{f.path}: model unavailable ({e})")
+        result.skipped += [f"{p}: model unavailable ({e})" for p in by_path]
         return
     result.prompt_tokens += reply.prompt_tokens
     result.completion_tokens += reply.completion_tokens
     try:
         comments = parse_reply(reply.text)
     except (ValueError, ValidationError):
-        result.skipped.append(f"{f.path}: model reply was not valid review JSON")
+        result.skipped += [f"{p}: model reply was not valid review JSON" for p in by_path]
         return
     for c in comments:
-        if c.line in f.added:  # models invent line numbers; GitHub rejects them
-            result.comments.append(c.model_copy(update={"path": f.path}))
+        f = by_path.get(c.path)
+        if f and c.line in f.added:  # models invent paths and line numbers; GitHub rejects them
+            result.comments.append(c)
 
 
 def review_diff(diff_text: str, llm, max_total_tokens: int = MAX_TOTAL_TOKENS) -> ReviewResult:
@@ -109,14 +118,21 @@ def review_diff(diff_text: str, llm, max_total_tokens: int = MAX_TOTAL_TOKENS) -
         if any(fnmatch(f.path, p) for p in IGNORED):
             continue  # silently: nobody expects a review of package-lock.json
         candidates.append(f)
-    spent = 0
+    spent, batch, batch_cost = 0, [], 0
     for f in risk_order(candidates):
-        cost = estimate_tokens(build_user_prompt(f))
+        cost = estimate_tokens(file_block(f))
         if cost > MAX_FILE_TOKENS:
             result.skipped.append(f"{f.path}: change too large to review (~{cost} tokens)")
-        elif spent + cost > max_total_tokens:
+            continue
+        if spent + cost > max_total_tokens:
             result.skipped.append(f"{f.path}: review budget used up by riskier files")
-        else:
-            spent += cost
-            review_file(f, llm, result)
+            continue
+        if batch and batch_cost + cost > MAX_BATCH_TOKENS:
+            review_batch(batch, llm, result)
+            batch, batch_cost = [], 0
+        batch.append(f)
+        batch_cost += cost
+        spent += cost
+    if batch:
+        review_batch(batch, llm, result)
     return result
