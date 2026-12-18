@@ -30,12 +30,36 @@ create table if not exists reviews (
     attempts        int not null default 0,
     available_at    timestamptz not null default now(),
     lease_until     timestamptz,
-    error           text,
+    detail          text,   -- last error, or why a job ended without posting
     created_at      timestamptz not null default now(),
     finished_at     timestamptz,
+    -- metrics, filled when a review is posted
+    model           text,
+    prompt_version  text,
+    prompt_tokens   int,
+    completion_tokens int,
+    duration_ms     int,
     unique (repo, pr, head_sha, kind)
 );
 create index if not exists reviews_queue on reviews (available_at) where status in ('queued', 'running');
+
+-- One row per posted comment. Feedback lives here too: it is one-to-one with the
+-- comment, so a separate table would only add a join.
+create table if not exists comments (
+    id                bigserial primary key,
+    review_id         bigint not null references reviews (id) on delete cascade,
+    path              text not null,
+    line              int not null,
+    severity          text not null,
+    category          text not null,
+    message           text not null,
+    github_comment_id bigint,
+    thumbs_up         int,
+    thumbs_down       int,
+    line_changed      boolean,  -- edited before merge: the strongest "it was useful" signal
+    collected_at      timestamptz
+);
+create index if not exists comments_review on comments (review_id);
 """
 
 
@@ -72,7 +96,7 @@ def enqueue(conn, kind: str, installation_id: int, repo: str, pr: int, head_sha:
 def claim(conn) -> Job | None:
     """Take the oldest ready job, or one whose worker died (lease expired)."""
     conn.execute(
-        """update reviews set status = 'failed', error = coalesce(error, 'worker lost the job too many times'),
+        """update reviews set status = 'failed', detail = coalesce(detail, 'worker lost the job too many times'),
                   finished_at = now()
            where status = 'running' and lease_until < now() and attempts >= %s""",
         (MAX_ATTEMPTS,),
@@ -94,23 +118,93 @@ def claim(conn) -> Job | None:
         return cur.fetchone()
 
 
-def finish(conn, job_id: int, error: str | None = None) -> None:
+class PendingFeedback(BaseModel):
+    id: int
+    github_comment_id: int
+    path: str
+    line: int
+    review_sha: str
+
+
+def finish(conn, job_id: int, detail: str | None = None) -> None:
     conn.execute(
-        "update reviews set status = 'done', error = %s, lease_until = null, finished_at = now() where id = %s",
-        (error, job_id),
+        "update reviews set status = 'done', detail = %s, lease_until = null, finished_at = now() where id = %s",
+        (detail, job_id),
     )
+
+
+def save_review(conn, job_id: int, model: str, prompt_version: str, prompt_tokens: int,
+                completion_tokens: int, duration_ms: int, posted: list[tuple]) -> None:
+    """posted: (Comment, github_comment_id or None). One transaction: metrics and comments together."""
+    with conn.transaction():
+        conn.execute(
+            """update reviews set model = %s, prompt_version = %s, prompt_tokens = %s,
+                      completion_tokens = %s, duration_ms = %s where id = %s""",
+            (model, prompt_version, prompt_tokens, completion_tokens, duration_ms, job_id),
+        )
+        with conn.cursor() as cur:
+            cur.executemany(
+                """insert into comments (review_id, path, line, severity, category, message, github_comment_id)
+                   values (%s, %s, %s, %s, %s, %s, %s)""",
+                [(job_id, c.path, c.line, c.severity, c.category, c.message, gid) for c, gid in posted],
+            )
+
+
+def pending_feedback(conn, repo: str, pr: int) -> list[PendingFeedback]:
+    with conn.cursor(row_factory=class_row(PendingFeedback)) as cur:
+        cur.execute(
+            """select c.id, c.github_comment_id, c.path, c.line, r.head_sha as review_sha
+               from comments c join reviews r on r.id = c.review_id
+               where r.repo = %s and r.pr = %s and c.github_comment_id is not null and c.collected_at is null""",
+            (repo, pr),
+        )
+        return cur.fetchall()
+
+
+def save_feedback(conn, rows: list[tuple[int, int, int, bool | None]]) -> None:
+    """rows: (comment id, thumbs_up, thumbs_down, line_changed)."""
+    with conn.cursor() as cur:
+        cur.executemany(
+            """update comments set thumbs_up = %s, thumbs_down = %s, line_changed = %s, collected_at = now()
+               where id = %s""",
+            [(up, down, changed, cid) for cid, up, down, changed in rows],
+        )
+
+
+def stats(conn) -> dict:
+    """Aggregates only: no repo names or code leave the database."""
+    reviews = conn.execute(
+        """select count(*) filter (where status = 'done' and model is not null),
+                  count(*) filter (where status = 'failed'),
+                  count(*) filter (where status in ('queued', 'running')),
+                  coalesce(round(avg(duration_ms) filter (where model is not null)), 0)::int,
+                  coalesce(sum(prompt_tokens), 0)::int, coalesce(sum(completion_tokens), 0)::int
+           from reviews where kind = 'review'"""
+    ).fetchone()
+    comments = conn.execute(
+        """select count(*), count(*) filter (where collected_at is not null),
+                  count(*) filter (where line_changed or thumbs_up > 0),
+                  coalesce(sum(thumbs_up), 0)::int, coalesce(sum(thumbs_down), 0)::int
+           from comments"""
+    ).fetchone()
+    keys = ["reviews_posted", "reviews_failed", "reviews_pending", "avg_duration_ms", "prompt_tokens", "completion_tokens"]
+    out = dict(zip(keys, reviews))
+    total, collected, acted, up, down = comments
+    out |= {"comments": total, "comments_with_feedback": collected, "thumbs_up": up, "thumbs_down": down,
+            "acted_on_rate": round(acted / collected, 3) if collected else None}
+    return out
 
 
 def fail(conn, job: Job, error: str, retry: bool) -> None:
     """Retry later with exponential backoff (30s, 60s, ...), or give up for good."""
     if retry and job.attempts < MAX_ATTEMPTS:
         conn.execute(
-            """update reviews set status = 'queued', error = %s, lease_until = null,
+            """update reviews set status = 'queued', detail = %s, lease_until = null,
                       available_at = now() + make_interval(secs => %s) where id = %s""",
             (error, 30 * 2 ** (job.attempts - 1), job.id),
         )
     else:
         conn.execute(
-            "update reviews set status = 'failed', error = %s, lease_until = null, finished_at = now() where id = %s",
+            "update reviews set status = 'failed', detail = %s, lease_until = null, finished_at = now() where id = %s",
             (error, job.id),
         )

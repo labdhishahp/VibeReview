@@ -15,7 +15,8 @@ import httpx
 from . import db
 from .github import GitHub, GitHubError, installation_token
 from .llm import LLMAuthError, LLMError
-from .review import review_diff
+from .diff import parse
+from .review import PROMPT_VERSION, review_diff
 
 log = logging.getLogger("vibereview.worker")
 TOKEN_TTL = 50 * 60  # installation tokens live 60 min; refresh early
@@ -33,7 +34,7 @@ class TokenCache:
         return GitHub(token)
 
 
-def process(job: db.Job, gh: GitHub, llm) -> str | None:
+def review_pr(job: db.Job, gh: GitHub, llm, conn) -> str | None:
     """Review one PR. Returns a note when the job ended without posting."""
     pr = gh.pr(job.repo, job.pr)
     if pr["head"]["sha"] != job.head_sha:
@@ -41,9 +42,45 @@ def process(job: db.Job, gh: GitHub, llm) -> str | None:
         return "superseded by a newer commit"
     if pr["state"] != "open":
         return "pull request no longer open"
+    started = time.monotonic()
     result = review_diff(gh.pr_diff(job.repo, job.pr), llm)
-    gh.post_review(job.repo, job.pr, job.head_sha, result)
+    review = gh.post_review(job.repo, job.pr, job.head_sha, result)
+    # From here the review is public: nothing below may raise a retryable error,
+    # or a retry would post the same review twice.
+    ids = {}
+    if review["inline"]:
+        try:
+            ids = {(c["path"], c["line"]): c["id"] for c in gh.review_comments(job.repo, job.pr, review["id"])}
+        except (GitHubError, httpx.HTTPError) as e:
+            log.warning("job %s: posted, but comment ids unavailable (%s); feedback will skip it", job.id, e)
+    db.save_review(conn, job.id, llm.model, PROMPT_VERSION, result.prompt_tokens, result.completion_tokens,
+                   int((time.monotonic() - started) * 1000),
+                   [(c, ids.get((c.path, c.line))) for c in result.comments])
     return None
+
+
+def collect_feedback(job: db.Job, gh: GitHub, conn) -> str:
+    """On PR close: reactions per comment, and whether the commented line was edited afterwards."""
+    pending = db.pending_feedback(conn, job.repo, job.pr)
+    changed_files: dict[str, dict | None] = {}
+    for sha in {p.review_sha for p in pending}:
+        try:
+            changed_files[sha] = {f.path: f for f in parse(gh.compare_diff(job.repo, sha, job.head_sha))}
+        except GitHubError:
+            changed_files[sha] = None  # force-pushed away: unknown, not "unchanged"
+    rows = []
+    for p in pending:
+        contents = [r["content"] for r in gh.reactions(job.repo, p.github_comment_id)]
+        files = changed_files[p.review_sha]
+        if files is None:
+            changed = None
+        else:
+            f = files.get(p.path)
+            # The reviewed commit is the old side of the compare, so its line numbers are "removed" lines.
+            changed = bool(f and (f.deleted or p.line in f.removed))
+        rows.append((p.id, contents.count("+1"), contents.count("-1"), changed))
+    db.save_feedback(conn, rows)
+    return f"feedback collected for {len(rows)} comments"
 
 
 def run_once(conn, github_for, llm) -> bool:
@@ -53,7 +90,8 @@ def run_once(conn, github_for, llm) -> bool:
         return False
     log.info("job %s: %s#%s @ %s (attempt %s)", job.id, job.repo, job.pr, job.head_sha[:7], job.attempts)
     try:
-        note = process(job, github_for(job.installation_id), llm)
+        gh = github_for(job.installation_id)
+        note = review_pr(job, gh, llm, conn) if job.kind == "review" else collect_feedback(job, gh, conn)
     except LLMAuthError as e:
         db.fail(conn, job, str(e), retry=False)
         raise  # a rejected key fails every job: stop the worker instead of burning the queue

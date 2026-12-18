@@ -70,3 +70,21 @@ def test_expired_lease_is_reclaimed(conns):
     a.execute("update reviews set lease_until = now() - interval '1 second'")  # worker a died
     again = db.claim(b)
     assert again.id == job.id and again.attempts == 2
+
+
+def test_metrics_feedback_and_stats_round_trip(conns):
+    from vibereview.review import Comment
+
+    a, _ = conns
+    add(a)
+    job = db.claim(a)
+    c = Comment(path="x.py", line=3, severity="high", category="bug", message="m")
+    db.save_review(a, job.id, "glm", "v1", 100, 20, 1500, [(c, 9001), (c, None)])
+    db.finish(a, job.id)
+    (p,) = db.pending_feedback(a, "o/r", 5)  # only comments GitHub gave an id for
+    assert (p.github_comment_id, p.path, p.line, p.review_sha) == (9001, "x.py", 3, "s1")
+    db.save_feedback(a, [(p.id, 1, 0, True)])
+    assert db.pending_feedback(a, "o/r", 5) == []
+    s = db.stats(a)
+    assert s["reviews_posted"] == 1 and s["prompt_tokens"] == 100 and s["comments"] == 2
+    assert s["acted_on_rate"] == 1.0 and s["thumbs_up"] == 1

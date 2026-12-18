@@ -9,17 +9,30 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import html
 import json
 import os
+from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import HTMLResponse
 from starlette.concurrency import run_in_threadpool
 
 from . import db
 
 load_dotenv()
-app = FastAPI(title="VibeReview")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Idempotent: web and worker can start in any order on a fresh database.
+    with db.connect() as conn:
+        db.init(conn)
+    yield
+
+
+app = FastAPI(title="VibeReview", lifespan=lifespan)
 
 REVIEW_ACTIONS = {"opened", "synchronize", "reopened", "ready_for_review"}
 
@@ -53,4 +66,26 @@ async def webhook(request: Request, x_hub_signature_256: str = Header(""), x_git
     action, pr = payload["action"], payload["pull_request"]
     if action in REVIEW_ACTIONS and not pr.get("draft"):
         return {"queued": await run_in_threadpool(enqueue_job, "review", payload)}
+    if action == "closed":  # merged or not: the developer's verdict on our comments is final
+        return {"queued": await run_in_threadpool(enqueue_job, "feedback", payload)}
     return {"ignored": action}
+
+
+def read_stats() -> dict:
+    with db.connect() as conn:
+        return db.stats(conn)
+
+
+@app.get("/stats")
+async def stats() -> dict:
+    return await run_in_threadpool(read_stats)
+
+
+@app.get("/", response_class=HTMLResponse)
+async def dashboard() -> str:
+    s = await run_in_threadpool(read_stats)
+    rate = "n/a" if s["acted_on_rate"] is None else f"{s['acted_on_rate']:.0%}"
+    rows = "".join(f"<tr><td>{html.escape(k.replace('_', ' '))}</td><td>{v}</td></tr>" for k, v in s.items())
+    return (f"<!doctype html><title>VibeReview</title><style>body{{font:15px system-ui;max-width:40em;margin:3em auto}}"
+            f"td{{padding:.3em 1em;border-bottom:1px solid #ddd}}</style><h1>VibeReview</h1>"
+            f"<p>Comments developers acted on: <b>{rate}</b> (edited the line or gave 👍)</p><table>{rows}</table>")

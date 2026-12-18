@@ -29,9 +29,16 @@ def client(monkeypatch):
     monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", SECRET)
     queued = []
     monkeypatch.setattr(app_mod, "enqueue_job", lambda kind, p: queued.append((kind, p["pull_request"]["number"])) or True)
-    c = TestClient(app_mod.app)
+    c = TestClient(app_mod.app)  # not entered as a context manager: startup (db.init) is skipped
     c.queued = queued
     return c
+
+
+def test_dashboard_shows_acted_on_rate(client, monkeypatch):
+    monkeypatch.setattr(app_mod, "read_stats", lambda: {"reviews_posted": 3, "acted_on_rate": 0.25})
+    page = client.get("/").text
+    assert "<b>25%</b>" in page and "reviews posted" in page
+    assert client.get("/stats").json()["reviews_posted"] == 3
 
 
 def send(client, event, payload, secret=SECRET):
@@ -57,7 +64,8 @@ def test_reviewable_actions_are_queued_and_others_ignored(client):
     assert send(client, "pull_request", pr_event("opened", draft=True)).json() == {"ignored": "opened"}
     assert send(client, "pull_request", pr_event("labeled")).json() == {"ignored": "labeled"}
     assert send(client, "ping", {"zen": "hi"}).json() == {"ignored": "ping"}
-    assert client.queued == [("review", 5), ("review", 5)]
+    assert send(client, "pull_request", pr_event("closed")).json() == {"queued": True}
+    assert client.queued == [("review", 5), ("review", 5), ("feedback", 5)]
 
 
 # --- worker ------------------------------------------------------------------
@@ -67,13 +75,20 @@ def job(**kw):
                      "head_sha": "abc", "attempts": 1, "created_at": datetime.now(timezone.utc), **kw})
 
 
-def fake_github(head_sha="abc", state="open", review_status=200):
+def fake_github(head_sha="abc", state="open", review_status=200, comments_status=200, compare=None, reactions=None):
     posted = []
 
     def handler(req):
-        if req.url.path.endswith("/reviews"):
+        path = req.url.path
+        if path.endswith("/reviews"):
             posted.append(json.loads(req.content))
-            return httpx.Response(review_status, json={"id": 1})
+            return httpx.Response(review_status, json={"id": 77})
+        if path.endswith("/reviews/77/comments"):
+            return httpx.Response(comments_status, json=[{"id": 501, "path": "app/users.py", "line": 11}])
+        if path.endswith("/reactions"):
+            return httpx.Response(200, json=[{"content": c} for c in (reactions or {}).get(path.split("/")[-2], [])])
+        if "/compare/" in path:
+            return httpx.Response(404) if compare is None else httpx.Response(200, text=compare)
         if req.headers["Accept"] == "application/vnd.github.diff":
             return httpx.Response(200, text=SAMPLE)
         return httpx.Response(200, json={"head": {"sha": head_sha}, "state": state})
@@ -84,11 +99,14 @@ def fake_github(head_sha="abc", state="open", review_status=200):
 
 
 class FakeQueue:
-    def __init__(self, jobs):
-        self.jobs, self.outcomes = list(jobs), []
+    def __init__(self, jobs, pending=()):
+        self.jobs, self.outcomes, self.saved, self.pending = list(jobs), [], [], list(pending)
 
     def install(self, monkeypatch):
         monkeypatch.setattr(db, "claim", lambda conn: self.jobs.pop(0) if self.jobs else None)
+        monkeypatch.setattr(db, "save_review", lambda conn, *a: self.saved.append(a))
+        monkeypatch.setattr(db, "pending_feedback", lambda conn, repo, pr: self.pending)
+        monkeypatch.setattr(db, "save_feedback", lambda conn, rows: self.saved.append(rows))
         monkeypatch.setattr(db, "finish", lambda conn, jid, note=None: self.outcomes.append(("done", note)))
         monkeypatch.setattr(db, "fail", lambda conn, j, err, retry: self.outcomes.append(("retry" if retry else "failed", err)))
 
@@ -98,7 +116,38 @@ def test_worker_reviews_and_finishes(monkeypatch):
     gh = fake_github()
     assert worker.run_once(None, lambda inst: gh, MockLLM()) is True
     assert q.outcomes == [("done", None)] and len(gh.posted) == 1
+    (job_id, model, version, *_tokens, posted), = q.saved
+    assert (job_id, model) == (1, "mock") and [(c.path, c.line, gid) for c, gid in posted] == [("app/users.py", 11, 501)]
     assert worker.run_once(None, lambda inst: gh, MockLLM()) is False  # queue empty
+
+
+def test_failure_after_posting_never_triggers_a_retry(monkeypatch):
+    q = FakeQueue([job()]); q.install(monkeypatch)
+    worker.run_once(None, lambda inst: fake_github(comments_status=502), MockLLM())
+    assert q.outcomes == [("done", None)]  # posted once; ids missing is not worth a duplicate review
+    assert q.saved[0][-1][0][1] is None
+
+
+def pending(cid, line, sha="abc"):
+    return db.PendingFeedback(id=cid, github_comment_id=cid + 500, path="app/users.py", line=line, review_sha=sha)
+
+
+def test_feedback_counts_reactions_and_detects_edited_lines(monkeypatch):
+    # The reviewed commit's line 12 was changed before merge; line 11 was not.
+    compare = ("diff --git a/app/users.py b/app/users.py\n--- a/app/users.py\n+++ b/app/users.py\n"
+               "@@ -12 +12 @@\n-    password = \"hunter2\"\n+    password = os.environ[\"PW\"]\n")
+    q = FakeQueue([job(kind="feedback", head_sha="final")], pending=[pending(1, 11), pending(2, 12)])
+    q.install(monkeypatch)
+    gh = fake_github(compare=compare, reactions={"501": ["+1", "+1", "-1"]})
+    worker.run_once(None, lambda inst: gh, MockLLM())
+    assert q.saved == [[(1, 2, 1, False), (2, 0, 0, True)]]
+    assert q.outcomes == [("done", "feedback collected for 2 comments")]
+
+
+def test_feedback_after_force_push_records_unknown_not_unchanged(monkeypatch):
+    q = FakeQueue([job(kind="feedback", head_sha="final")], pending=[pending(1, 11)]); q.install(monkeypatch)
+    worker.run_once(None, lambda inst: fake_github(compare=None), MockLLM())
+    assert q.saved == [[(1, 0, 0, None)]]
 
 
 def test_stale_commit_is_skipped_without_llm_call(monkeypatch):

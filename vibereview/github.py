@@ -40,6 +40,18 @@ class GitHub:
         # GitHub refuses diffs over ~20k lines with 406; the caller reports it, never truncates silently.
         return self._request("GET", f"/repos/{repo}/pulls/{number}", accept="application/vnd.github.diff").text
 
+    def compare_diff(self, repo: str, base: str, head: str) -> str:
+        return self._request("GET", f"/repos/{repo}/compare/{base}...{head}", accept="application/vnd.github.diff").text
+
+    def review_comments(self, repo: str, number: int, review_id: int) -> list[dict]:
+        # shortcut: one page of 100; a single review never posts more.
+        return self._request("GET", f"/repos/{repo}/pulls/{number}/reviews/{review_id}/comments",
+                             params={"per_page": 100}).json()
+
+    def reactions(self, repo: str, comment_id: int) -> list[dict]:
+        return self._request("GET", f"/repos/{repo}/pulls/comments/{comment_id}/reactions",
+                             params={"per_page": 100}).json()
+
     def post_review(self, repo: str, number: int, commit_id: str, result: ReviewResult) -> dict:
         """One review holding every inline comment: one notification, all-or-nothing.
 
@@ -50,12 +62,12 @@ class GitHub:
         inline = [{"path": c.path, "line": c.line, "side": "RIGHT", "body": render_comment(c)} for c in result.comments]
         payload = {"commit_id": commit_id, "event": "COMMENT", "body": render_summary(result, inline=True), "comments": inline}
         try:
-            return self._request("POST", path, json=payload).json()
+            return {**self._request("POST", path, json=payload).json(), "inline": bool(inline)}
         except GitHubError as e:
             if "-> 422" not in str(e) or not inline:
                 raise
         fallback = {"commit_id": commit_id, "event": "COMMENT", "body": render_summary(result, inline=False)}
-        return self._request("POST", path, json=fallback).json()
+        return {**self._request("POST", path, json=fallback).json(), "inline": False}
 
 
 def installation_token(app_id: str, private_key: str, installation_id: int, client: httpx.Client | None = None) -> str:
