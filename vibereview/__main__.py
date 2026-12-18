@@ -1,11 +1,13 @@
 """Usage:
   python -m vibereview review <file.diff>   review a local diff, print JSON
   python -m vibereview action               review the PR of the current GitHub Actions run
+  python -m vibereview worker [--mock]      process queued reviews (GitHub App mode)
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 
@@ -39,6 +41,18 @@ def main(argv: list[str]) -> int:
             return 0
         print(run_action(os.environ, llm, GitHub(os.environ["GITHUB_TOKEN"])))
         return 0
+    if argv and argv[0] == "worker":
+        if isinstance(llm, llm_mod.MockLLM) and "--mock" not in argv:
+            print("OPENROUTER_API_KEY not set; pass --mock to post mock reviews.")
+            return 2
+        from .worker import run_forever  # imported here: the CLI and Action never need psycopg
+
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+        try:
+            run_forever(llm)
+        except llm_mod.LLMAuthError as e:
+            print(f"Stopping: {e}. Fix OPENROUTER_API_KEY, then restart the worker.")
+            return 1
     print(__doc__)
     return 2
 

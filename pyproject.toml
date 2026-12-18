@@ -4,9 +4,13 @@ version = "0.1.0"
 description = "AI pull request reviewer: line-level comments, measured usefulness"
 requires-python = ">=3.12"
 dependencies = [
+    "fastapi",
     "httpx",
+    "psycopg[binary]",
     "pydantic>=2",
+    "pyjwt[crypto]",
     "python-dotenv",
+    "uvicorn",
 ]
 
 [project.optional-dependencies]

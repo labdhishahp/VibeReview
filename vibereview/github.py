@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import time
+
 import httpx
+import jwt
 
 from .review import Comment, ReviewResult
 
@@ -30,6 +33,9 @@ class GitHub:
             raise GitHubError(f"{method} {path} -> {r.status_code}: {r.text[:200]}")
         return r
 
+    def pr(self, repo: str, number: int) -> dict:
+        return self._request("GET", f"/repos/{repo}/pulls/{number}").json()
+
     def pr_diff(self, repo: str, number: int) -> str:
         # GitHub refuses diffs over ~20k lines with 406; the caller reports it, never truncates silently.
         return self._request("GET", f"/repos/{repo}/pulls/{number}", accept="application/vnd.github.diff").text
@@ -50,6 +56,19 @@ class GitHub:
                 raise
         fallback = {"commit_id": commit_id, "event": "COMMENT", "body": render_summary(result, inline=False)}
         return self._request("POST", path, json=fallback).json()
+
+
+def installation_token(app_id: str, private_key: str, installation_id: int, client: httpx.Client | None = None) -> str:
+    """Exchange a 10-minute app JWT for a 1-hour token scoped to one installation.
+
+    Nothing long-lived ever touches a repo: the private key signs, GitHub issues
+    a short token limited to the repos and permissions the installer granted.
+    """
+    now = int(time.time())
+    # iat 60s in the past absorbs clock drift between us and GitHub.
+    app_jwt = jwt.encode({"iat": now - 60, "exp": now + 540, "iss": app_id}, private_key, algorithm="RS256")
+    gh = GitHub(app_jwt, client)
+    return gh._request("POST", f"/app/installations/{installation_id}/access_tokens").json()["token"]
 
 
 def render_comment(c: Comment) -> str:
