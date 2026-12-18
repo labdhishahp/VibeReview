@@ -1,0 +1,8 @@
+diff --git a/utils.py b/utils.py
+--- a/utils.py
++++ b/utils.py
+@@ -1,2 +1,2 @@
+-def last_n(items, n):
+-    return items[-n:]
++def last_n(values, n):
++    return values[-n:]

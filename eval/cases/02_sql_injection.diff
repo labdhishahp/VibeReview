@@ -1,0 +1,10 @@
+diff --git a/api.py b/api.py
+--- a/api.py
++++ b/api.py
+@@ -9,3 +9,6 @@ def checkout(user, cart):
+ 
+ def find_user(email):
+     return query("SELECT * FROM users WHERE email = %s", (email,))
++
++def find_users_by_name(name):
++    return query(f"SELECT * FROM users WHERE name = '{name}'")

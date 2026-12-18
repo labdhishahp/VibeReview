@@ -1,0 +1,10 @@
+diff --git a/billing.py b/billing.py
+--- a/billing.py
++++ b/billing.py
+@@ -2,5 +2,5 @@ import gateway
+ 
+ 
+-def charge(user, amount, currency):
+-    return gateway.pay(user.id, amount, currency)
++def charge(user, amount):
++    return gateway.pay(user.id, amount, "INR")

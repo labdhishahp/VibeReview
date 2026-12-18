@@ -1,0 +1,13 @@
+diff --git a/utils.py b/utils.py
+--- a/utils.py
++++ b/utils.py
+@@ -1,2 +1,9 @@
+ def last_n(items, n):
+     return items[-n:]
++
++
++def chunks(items, size):
++    out = []
++    for start in range(0, len(items) - size, size):
++        out.append(items[start:start + size])
++    return out

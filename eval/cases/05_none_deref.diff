@@ -1,0 +1,9 @@
+diff --git a/profile.py b/profile.py
+--- /dev/null
++++ b/profile.py
+@@ -0,0 +1,5 @@
++def display_name(user: dict) -> str:
++    nickname = user.get("nickname")
++    if len(nickname) > 20:
++        return nickname[:20] + "..."
++    return nickname

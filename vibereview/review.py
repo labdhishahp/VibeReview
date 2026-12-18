@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, ValidationError
 from .diff import FileDiff, parse
 from .llm import LLMAuthError, LLMError
 
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = "v2"  # v2: usages of changed functions shown as read-only context
 
 # Files whose diffs are machine-written or unreadable: reviewing them costs tokens and yields noise.
 IGNORED = [
@@ -34,6 +34,10 @@ Most changes are fine: an empty list is the common, correct answer.
 Each file starts with "File: <path>". Lines are "L<n> + code" (added),
 "L<n>   code" (context) and "      - code" (removed). Use the exact path and an
 added line's <n>. Keep each message to one or two sentences: problem, then fix.
+
+A file may end with "Usages elsewhere:" lines from other files. They are
+read-only evidence (e.g. a caller that a changed signature breaks): never
+comment on them directly; put the comment on the added line that causes it.
 
 Reply with JSON only:
 {"comments": [{"path": "<path>", "line": <int>, "severity": "high"|"medium"|"low",
@@ -71,12 +75,25 @@ def risk_order(files: list[FileDiff]) -> list[FileDiff]:
     return sorted(files, key=lambda f: (low_risk(f), -len(f.added)))
 
 
-def file_block(f: FileDiff) -> str:
-    return f"File: {f.path}\n" + "\n".join(f.numbered)
+def file_block(f: FileDiff, context: dict[str, str]) -> str:
+    block = f"File: {f.path}\n" + "\n".join(f.numbered)
+    if f.path in context:
+        block += "\nUsages elsewhere:\n" + context[f.path]
+    return block
 
 
-def build_user_prompt(files: list[FileDiff]) -> str:
-    return "\n\n".join(file_block(f) for f in files)
+def build_user_prompt(files: list[FileDiff], context: dict[str, str]) -> str:
+    return "\n\n".join(file_block(f, context) for f in files)
+
+
+def keep_only(f: FileDiff, lines: set[int]) -> None:
+    """Re-review after a push: lines already reviewed become context, so the model
+    only judges what is new and cannot repeat its earlier comments."""
+    f.added = {n: t for n, t in f.added.items() if n in lines}
+    f.numbered = [
+        f"L{m[1]}   {m[2]}" if (m := re.match(r"L(\d+) \+ (.*)", row, re.S)) and int(m[1]) not in lines else row
+        for row in f.numbered
+    ]
 
 
 def parse_reply(text: str) -> list[Comment]:
@@ -87,10 +104,10 @@ def parse_reply(text: str) -> list[Comment]:
     return ModelReply.model_validate(json.loads(m[0])).comments
 
 
-def review_batch(files: list[FileDiff], llm, result: ReviewResult) -> None:
+def review_batch(files: list[FileDiff], llm, result: ReviewResult, context: dict[str, str]) -> None:
     by_path = {f.path: f for f in files}
     try:
-        reply = llm.complete(SYSTEM, build_user_prompt(files))
+        reply = llm.complete(SYSTEM, build_user_prompt(files, context))
     except LLMAuthError:
         raise  # a bad key fails the whole review; retrying per batch would only repeat it
     except LLMError as e:
@@ -109,18 +126,23 @@ def review_batch(files: list[FileDiff], llm, result: ReviewResult) -> None:
             result.comments.append(c)
 
 
-def review_diff(diff_text: str, llm, max_total_tokens: int = MAX_TOTAL_TOKENS) -> ReviewResult:
+def review_diff(diff_text: str, llm, max_total_tokens: int = MAX_TOTAL_TOKENS,
+                context_for=None, only_lines: dict[str, set[int]] | None = None) -> ReviewResult:
+    """context_for(files) -> {path: usages}; only_lines: review just these lines (re-review after a push)."""
     result = ReviewResult()
     candidates = []
     for f in parse(diff_text):
+        if only_lines is not None:
+            keep_only(f, only_lines.get(f.path, set()))
         if f.binary or f.deleted or not f.added:
             continue
         if any(fnmatch(f.path, p) for p in IGNORED):
             continue  # silently: nobody expects a review of package-lock.json
         candidates.append(f)
+    context = context_for(candidates) if context_for and candidates else {}
     spent, batch, batch_cost = 0, [], 0
     for f in risk_order(candidates):
-        cost = estimate_tokens(file_block(f))
+        cost = estimate_tokens(file_block(f, context))
         if cost > MAX_FILE_TOKENS:
             result.skipped.append(f"{f.path}: change too large to review (~{cost} tokens)")
             continue
@@ -128,11 +150,11 @@ def review_diff(diff_text: str, llm, max_total_tokens: int = MAX_TOTAL_TOKENS) -
             result.skipped.append(f"{f.path}: review budget used up by riskier files")
             continue
         if batch and batch_cost + cost > MAX_BATCH_TOKENS:
-            review_batch(batch, llm, result)
+            review_batch(batch, llm, result, context)
             batch, batch_cost = [], 0
         batch.append(f)
         batch_cost += cost
         spent += cost
     if batch:
-        review_batch(batch, llm, result)
+        review_batch(batch, llm, result, context)
     return result

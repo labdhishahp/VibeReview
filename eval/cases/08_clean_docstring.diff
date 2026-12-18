@@ -1,0 +1,9 @@
+diff --git a/api.py b/api.py
+--- a/api.py
++++ b/api.py
+@@ -4,4 +4,5 @@ from db import query
+ 
+ def checkout(user, cart):
++    """Charge the user for every item in the cart, in rupees."""
+     total = sum(item.price for item in cart)
+     return billing.charge(user, total, "INR")

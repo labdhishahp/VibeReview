@@ -20,6 +20,7 @@ class GitHubError(Exception):
 class GitHub:
     def __init__(self, token: str, client: httpx.Client | None = None):
         self.client = client or httpx.Client(timeout=30)
+        self.token = token
         self.headers = {
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",

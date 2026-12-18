@@ -99,10 +99,13 @@ def fake_github(head_sha="abc", state="open", review_status=200, comments_status
 
 
 class FakeQueue:
-    def __init__(self, jobs, pending=()):
+    def __init__(self, jobs, pending=(), last_sha=None):
         self.jobs, self.outcomes, self.saved, self.pending = list(jobs), [], [], list(pending)
+        self.last_sha, self.checkouts = last_sha, []
 
     def install(self, monkeypatch):
+        monkeypatch.setattr(db, "last_reviewed_sha", lambda conn, repo, pr: self.last_sha)
+        monkeypatch.setattr(worker, "checkout", lambda repo, sha, token, dest: self.checkouts.append(sha))
         monkeypatch.setattr(db, "claim", lambda conn: self.jobs.pop(0) if self.jobs else None)
         monkeypatch.setattr(db, "save_review", lambda conn, *a: self.saved.append(a))
         monkeypatch.setattr(db, "pending_feedback", lambda conn, repo, pr: self.pending)
@@ -192,3 +195,37 @@ def test_installation_token_signs_a_short_lived_app_jwt():
     token = installation_token("123", pem, 9, client=httpx.Client(transport=httpx.MockTransport(handler)))
     assert token == "ghs_x" and seen["path"] == "/app/installations/9/access_tokens"
     assert seen["claims"]["iss"] == "123" and seen["claims"]["exp"] - seen["claims"]["iat"] == 600
+
+
+def test_rereview_after_push_judges_only_new_lines(monkeypatch):
+    # Since the last review, only line 12 of app/users.py changed.
+    compare = ("diff --git a/app/users.py b/app/users.py\n--- a/app/users.py\n+++ b/app/users.py\n"
+               "@@ -12 +12 @@\n-    password = 1\n+    password = \"hunter2\"\n")
+    q = FakeQueue([job()], last_sha="old"); q.install(monkeypatch)
+    prompts = []
+
+    class Recorder(MockLLM):
+        def complete(self, system, user, retries=2):
+            prompts.append(user)
+            return super().complete(system, user)
+
+    gh = fake_github(compare=compare)
+    worker.run_once(None, lambda inst: gh, Recorder())
+    (prompt,) = prompts
+    assert "src/b.py" not in prompt  # untouched since the last review
+    assert "L12 + " in prompt and "L11 + " not in prompt  # old added line shown as context
+    assert [(c["path"], c["line"]) for c in gh.posted[0]["comments"]] == [("app/users.py", 12)]
+    assert q.checkouts == ["abc"]
+
+
+def test_nothing_new_since_last_review_skips_the_model_and_checkout(monkeypatch):
+    q = FakeQueue([job()], last_sha="old"); q.install(monkeypatch)
+
+    class NoCalls:
+        model = "none"
+
+        def complete(self, *a, **k):
+            raise AssertionError("no new lines: the model must not be called")
+
+    worker.run_once(None, lambda inst: fake_github(compare=""), NoCalls())
+    assert q.checkouts == [] and q.outcomes == [("done", None)]

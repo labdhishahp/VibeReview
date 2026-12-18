@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import logging
 import os
+import subprocess
+import tempfile
 import time
 
 import httpx
@@ -15,6 +17,7 @@ import httpx
 from . import db
 from .github import GitHub, GitHubError, installation_token
 from .llm import LLMAuthError, LLMError
+from .context import caller_context, checkout
 from .diff import parse
 from .review import PROMPT_VERSION, review_diff
 
@@ -43,7 +46,16 @@ def review_pr(job: db.Job, gh: GitHub, llm, conn) -> str | None:
     if pr["state"] != "open":
         return "pull request no longer open"
     started = time.monotonic()
-    result = review_diff(gh.pr_diff(job.repo, job.pr), llm)
+    only_lines = None
+    last = db.last_reviewed_sha(conn, job.repo, job.pr)
+    if last and last != job.head_sha:
+        try:  # review only what the new commits added
+            only_lines = {f.path: set(f.added) for f in parse(gh.compare_diff(job.repo, last, job.head_sha))}
+        except GitHubError:
+            log.info("job %s: %s not comparable (force-push?); full review", job.id, last[:7])
+    with tempfile.TemporaryDirectory() as tree:
+        result = review_diff(gh.pr_diff(job.repo, job.pr), llm, context_for=usages_from(job, gh, tree),
+                             only_lines=only_lines)
     review = gh.post_review(job.repo, job.pr, job.head_sha, result)
     # From here the review is public: nothing below may raise a retryable error,
     # or a retry would post the same review twice.
@@ -57,6 +69,18 @@ def review_pr(job: db.Job, gh: GitHub, llm, conn) -> str | None:
                    int((time.monotonic() - started) * 1000),
                    [(c, ids.get((c.path, c.line))) for c in result.comments])
     return None
+
+
+def usages_from(job: db.Job, gh: GitHub, tree: str):
+    """Fetch the PR's commit only if there is something to review, then grep it."""
+    def context_for(files):
+        try:
+            checkout(job.repo, job.head_sha, gh.token, tree)
+        except (subprocess.SubprocessError, OSError) as e:
+            log.warning("job %s: checkout failed (%s); reviewing without usages", job.id, type(e).__name__)
+            return {}
+        return caller_context(tree, files)
+    return context_for
 
 
 def collect_feedback(job: db.Job, gh: GitHub, conn) -> str:

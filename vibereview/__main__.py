@@ -14,6 +14,7 @@ import sys
 from dotenv import load_dotenv
 
 from . import llm as llm_mod
+from .context import caller_context
 from .github import GitHub, render_summary
 from .review import review_diff
 
@@ -22,7 +23,10 @@ def run_action(env, llm, gh: GitHub) -> str:
     with open(env["GITHUB_EVENT_PATH"], encoding="utf-8") as fh:
         pr = json.load(fh)["pull_request"]
     repo, number = env["GITHUB_REPOSITORY"], pr["number"]
-    result = review_diff(gh.pr_diff(repo, number), llm)
+    # The Action already checked the repo out: grep the workspace for usages.
+    workspace = env.get("GITHUB_WORKSPACE")
+    context_for = (lambda files: caller_context(workspace, files)) if workspace else None
+    result = review_diff(gh.pr_diff(repo, number), llm, context_for=context_for)
     gh.post_review(repo, number, pr["head"]["sha"], result)
     return render_summary(result)
 

@@ -1,0 +1,7 @@
+diff --git a/cart.py b/cart.py
+--- /dev/null
++++ b/cart.py
+@@ -0,0 +1,3 @@
++def add_item(item, cart=[]):
++    cart.append(item)
++    return cart

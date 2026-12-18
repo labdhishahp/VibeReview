@@ -1,0 +1,10 @@
+{
+  "01_removed_param":     [{"path": "billing.py", "line": 4}],
+  "02_sql_injection":     [{"path": "api.py", "line": 14}],
+  "03_hardcoded_secret":  [{"path": "gateway.py", "line": 3}],
+  "04_off_by_one":        [{"path": "utils.py", "line": 7}],
+  "05_none_deref":        [{"path": "profile.py", "line": 3}],
+  "06_mutable_default":   [{"path": "cart.py", "line": 1}],
+  "07_clean_rename":      [],
+  "08_clean_docstring":   []
+}

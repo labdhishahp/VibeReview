@@ -150,6 +150,15 @@ def save_review(conn, job_id: int, model: str, prompt_version: str, prompt_token
             )
 
 
+def last_reviewed_sha(conn, repo: str, pr: int) -> str | None:
+    row = conn.execute(
+        """select head_sha from reviews where repo = %s and pr = %s and kind = 'review' and model is not null
+           order by finished_at desc limit 1""",
+        (repo, pr),
+    ).fetchone()
+    return row[0] if row else None
+
+
 def pending_feedback(conn, repo: str, pr: int) -> list[PendingFeedback]:
     with conn.cursor(row_factory=class_row(PendingFeedback)) as cur:
         cur.execute(
