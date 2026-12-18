@@ -90,6 +90,7 @@ def from_env() -> OpenRouterLLM | MockLLM:
         return MockLLM()
     return OpenRouterLLM(
         api_key=key,
-        model=os.environ.get("LLM_MODEL", "meta-llama/llama-3.3-70b-instruct:free"),
-        base_url=os.environ.get("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
+        # "or": an Actions variable that is unset arrives as an empty string, not missing.
+        model=os.environ.get("LLM_MODEL") or "meta-llama/llama-3.3-70b-instruct:free",
+        base_url=os.environ.get("LLM_BASE_URL") or "https://openrouter.ai/api/v1",
     )
