@@ -137,5 +137,10 @@ def run_forever(llm, poll_seconds: float = 5.0) -> None:
         db.init(conn)
         log.info("worker started (model: %s)", llm.model)
         while True:
-            if not run_once(conn, tokens.github, llm):
+            try:
+                busy = run_once(conn, tokens.github, llm)
+            except LLMAuthError:
+                log.critical("LLM key rejected: worker stopped. Fix OPENROUTER_API_KEY and restart.")
+                raise
+            if not busy:
                 time.sleep(poll_seconds)

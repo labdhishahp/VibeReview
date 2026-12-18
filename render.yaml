@@ -1,0 +1,28 @@
+# Render blueprint: one free web service that also runs the worker (RUN_WORKER=1),
+# because Render's free plan has no background-worker service type.
+services:
+  - type: web
+    name: vibereview
+    runtime: python
+    plan: free
+    buildCommand: pip install .
+    startCommand: uvicorn vibereview.app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: RUN_WORKER
+        value: "1"
+      - key: LLM_MODEL
+        value: z-ai/glm-5.3:free
+      # Secrets: set in the Render dashboard, never in this file.
+      - key: DATABASE_URL          # Supabase *Session pooler* string (IPv4)
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: GITHUB_APP_ID
+        sync: false
+      - key: GITHUB_APP_PRIVATE_KEY
+        sync: false
+      - key: GITHUB_WEBHOOK_SECRET
+        sync: false

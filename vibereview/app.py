@@ -12,6 +12,7 @@ import hmac
 import html
 import json
 import os
+import threading
 from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
@@ -29,6 +30,12 @@ async def lifespan(app: FastAPI):
     # Idempotent: web and worker can start in any order on a fresh database.
     with db.connect() as conn:
         db.init(conn)
+    if os.environ.get("RUN_WORKER") == "1":
+        # Free hosting has no background-worker service: run the worker beside the web app.
+        from . import llm as llm_mod
+        from .worker import run_forever
+
+        threading.Thread(target=run_forever, args=(llm_mod.from_env(),), daemon=True, name="worker").start()
     yield
 
 
