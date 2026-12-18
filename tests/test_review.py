@@ -128,3 +128,13 @@ def test_request_asks_for_json_and_caps_output(monkeypatch):
     make_client(handler).complete("s", "u")
     assert seen["response_format"] == {"type": "json_object"} and seen["max_tokens"] == 4000
     assert seen["reasoning"]["effort"] == "low"
+
+
+def test_rate_limit_reason_is_kept_and_retries_are_configurable(monkeypatch):
+    calls = []
+    monkeypatch.setattr(llm_mod.time, "sleep", lambda s: None)
+    client = make_client(lambda req: calls.append(1) or httpx.Response(429, text="temporarily rate-limited upstream"))
+    client.retries = 0
+    with pytest.raises(LLMError, match="rate-limited upstream"):
+        client.complete("s", "u")
+    assert len(calls) == 1

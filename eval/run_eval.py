@@ -29,12 +29,17 @@ def hit(comment, expected) -> bool:
 def main(argv: list[str]) -> int:
     load_dotenv()
     llm = llm_mod.MockLLM() if "--mock" in argv else llm_mod.from_env()
+    llm.retries = 0  # an eval needs every case answered; on the first refusal, stop instead of burning quota
     cases = json.loads((HERE / "cases.json").read_text())
     rows, caught, planted, matched, total, tokens = [], 0, 0, 0, 0, 0
     for name, expected in cases.items():
         diff = (HERE / "cases" / f"{name}.diff").read_text()
         # LLMAuthError propagates: a rejected key ends the run after one request.
         result = review_diff(diff, llm, context_for=lambda files: caller_context(REPO, files))
+        unavailable = [s for s in result.skipped if "model unavailable" in s]
+        if unavailable:
+            print(f"Stopped at {name}: {unavailable[0]}\nNo results written; scores from a partial run would mislead.")
+            return 1
         found = [e for e in expected if any(hit(c, e) for c in result.comments)]
         useful = [c for c in result.comments if any(hit(c, e) for e in expected)]
         caught, planted = caught + len(found), planted + len(expected)

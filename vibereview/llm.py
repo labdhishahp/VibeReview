@@ -33,14 +33,15 @@ class Completion:
 
 class OpenRouterLLM:
     def __init__(self, api_key: str, model: str, base_url: str, client: httpx.Client | None = None,
-                 max_output_tokens: int = 4000, reasoning_effort: str = "low"):
-        self.model = model
+                 max_output_tokens: int = 4000, reasoning_effort: str = "low", retries: int = 2):
+        self.model, self.retries = model, retries
         self.max_output_tokens, self.reasoning_effort = max_output_tokens, reasoning_effort
         self.url = base_url.rstrip("/") + "/chat/completions"
         self.client = client or httpx.Client(timeout=90)
         self.headers = {"Authorization": f"Bearer {api_key}"}
 
-    def complete(self, system: str, user: str, retries: int = 2) -> Completion:
+    def complete(self, system: str, user: str, retries: int | None = None) -> Completion:
+        retries = self.retries if retries is None else retries
         body = {
             "model": self.model,
             "temperature": 0,
@@ -71,7 +72,8 @@ class OpenRouterLLM:
                     )
                 if r.status_code != 429 and r.status_code < 500:
                     raise LLMError(f"LLM request failed ({r.status_code}): {r.text[:200]}")
-                error = f"LLM busy ({r.status_code})"
+                # Keep the provider's reason: "upstream rate-limited" and "daily limit" need different fixes.
+                error = f"LLM busy ({r.status_code}): {r.text[:160]}"
             if attempt < retries:
                 time.sleep(2 ** (attempt + 1))
         raise LLMError(error)
