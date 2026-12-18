@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from fnmatch import fnmatch
 from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
@@ -12,6 +13,15 @@ from .diff import FileDiff, parse
 from .llm import LLMAuthError, LLMError
 
 PROMPT_VERSION = "v1"
+
+# Files whose diffs are machine-written or unreadable: reviewing them costs tokens and yields noise.
+IGNORED = [
+    "*.lock", "*-lock.json", "*-lock.yaml", "go.sum", "*.min.js", "*.min.css", "*.map", "*.svg",
+    "*.snap", "dist/*", "build/*", "vendor/*", "node_modules/*", "*/generated/*",
+]
+LOW_RISK = ["tests/*", "test_*", "*_test.*", "*.spec.*", "*.md", "*.txt", "docs/*"]
+MAX_FILE_TOKENS = 6_000
+MAX_TOTAL_TOKENS = 40_000
 
 SYSTEM = """You are a senior engineer reviewing one file of a pull request.
 Report only real problems in the ADDED lines: bugs, security issues, broken
@@ -46,6 +56,18 @@ class ReviewResult(BaseModel):
     completion_tokens: int = 0
 
 
+def estimate_tokens(text: str) -> int:
+    # shortcut: ~4 chars per token for code; swap in a real tokenizer if budgets need precision.
+    return len(text) // 4
+
+
+def risk_order(files: list[FileDiff]) -> list[FileDiff]:
+    """Source before tests/docs, bigger changes first, so the budget goes where bugs live."""
+    def low_risk(f: FileDiff) -> bool:
+        return any(fnmatch(f.path, p) or fnmatch(f.path.rsplit("/", 1)[-1], p) for p in LOW_RISK)
+    return sorted(files, key=lambda f: (low_risk(f), -len(f.added)))
+
+
 def build_user_prompt(f: FileDiff) -> str:
     return f"File: {f.path}\n\n" + "\n".join(f.numbered)
 
@@ -78,10 +100,23 @@ def review_file(f: FileDiff, llm, result: ReviewResult) -> None:
             result.comments.append(c.model_copy(update={"path": f.path}))
 
 
-def review_diff(diff_text: str, llm) -> ReviewResult:
+def review_diff(diff_text: str, llm, max_total_tokens: int = MAX_TOTAL_TOKENS) -> ReviewResult:
     result = ReviewResult()
+    candidates = []
     for f in parse(diff_text):
         if f.binary or f.deleted or not f.added:
             continue
-        review_file(f, llm, result)
+        if any(fnmatch(f.path, p) for p in IGNORED):
+            continue  # silently: nobody expects a review of package-lock.json
+        candidates.append(f)
+    spent = 0
+    for f in risk_order(candidates):
+        cost = estimate_tokens(build_user_prompt(f))
+        if cost > MAX_FILE_TOKENS:
+            result.skipped.append(f"{f.path}: change too large to review (~{cost} tokens)")
+        elif spent + cost > max_total_tokens:
+            result.skipped.append(f"{f.path}: review budget used up by riskier files")
+        else:
+            spent += cost
+            review_file(f, llm, result)
     return result

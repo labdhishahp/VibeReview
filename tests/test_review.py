@@ -82,3 +82,24 @@ def test_client_retries_rate_limits_then_succeeds(monkeypatch):
 def test_mock_comments_on_first_added_line():
     reply = MockLLM().complete("s", "File: a.py\n\n@@ -1 +1 @@\nL7 + x = 1")
     assert parse_reply(reply.text)[0].line == 7
+
+
+def file_diff(path, n_added, start=1):
+    body = "\n".join(f"+line {i}" for i in range(n_added))
+    return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -0,0 +{start},{n_added} @@\n{body}\n"
+
+
+def test_noise_files_ignored_and_source_reviewed_before_tests():
+    diff = file_diff("package-lock.json", 5) + file_diff("tests/test_x.py", 9) + file_diff("app/core.py", 2)
+    llm = ScriptedLLM({})
+    review_diff(diff, llm)
+    assert llm.calls == ["app/core.py", "tests/test_x.py"]
+
+
+def test_budget_skips_are_reported_not_silent():
+    diff = file_diff("huge.py", 3000) + file_diff("a.py", 50) + file_diff("b.py", 40)
+    llm = ScriptedLLM({})
+    result = review_diff(diff, llm, max_total_tokens=200)
+    assert llm.calls == ["a.py"]
+    assert any(s.startswith("huge.py: change too large") for s in result.skipped)
+    assert any(s.startswith("b.py: review budget used up") for s in result.skipped)

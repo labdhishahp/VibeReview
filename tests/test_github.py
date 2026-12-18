@@ -41,12 +41,30 @@ def test_run_action_fetches_diff_and_posts_one_review(tmp_path):
     assert [r.url.path for r in api.requests] == ["/repos/o/r/pulls/7", "/repos/o/r/pulls/7/reviews"]
     (payload,) = api.posted()
     assert payload["commit_id"] == "abc" and payload["event"] == "COMMENT"
-    assert payload["body"] == body and "`app/users.py:11`" in body
+    assert [(c["path"], c["line"], c["side"]) for c in payload["comments"]] == [("app/users.py", 11, "RIGHT"), ("src/b.py", 1, "RIGHT")]
+    assert "see inline comments" in payload["body"] and "`app/users.py:11`" in body
 
 
-def test_github_errors_are_raised_with_status():
-    with pytest.raises(GitHubError, match="422"):
-        gh_for(FakeGitHubAPI(review_status=422)).post_review("o/r", 1, "abc", "x")
+ONE = ReviewResult(comments=[Comment(path="a.py", line=3, severity="high", category="bug", message="Off by one.")])
+
+
+class RejectInline(FakeGitHubAPI):
+    def __call__(self, req):
+        self.requests.append(req)
+        return httpx.Response(422 if "comments" in json.loads(req.content) else 200, json={"id": 2})
+
+
+def test_rejected_inline_comments_fall_back_to_summary():
+    api = RejectInline()
+    gh_for(api).post_review("o/r", 1, "abc", ONE)
+    first, second = api.posted()
+    assert "comments" in first and "comments" not in second
+    assert "`a.py:3`" in second["body"]  # findings still reach the developer
+
+
+def test_other_github_errors_are_raised():
+    with pytest.raises(GitHubError, match="500"):
+        gh_for(FakeGitHubAPI(review_status=500)).post_review("o/r", 1, "abc", ONE)
 
 
 def test_summary_lists_comments_and_skipped_files():
@@ -55,6 +73,6 @@ def test_summary_lists_comments_and_skipped_files():
         skipped=["big.py: over budget"],
     )
     body = render_summary(result)
-    assert "🔴 **bug** `a.py:3`: Off by one." in body
+    assert "- 🔴 **bug** (high): Off by one. `a.py:3`" in body
     assert "big.py: over budget" in body
     assert "No problems found" in render_summary(ReviewResult())

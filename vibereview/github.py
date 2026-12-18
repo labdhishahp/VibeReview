@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import httpx
 
-from .review import ReviewResult
+from .review import Comment, ReviewResult
 
 API = "https://api.github.com"
 SEVERITY_ICON = {"high": "🔴", "medium": "🟠", "low": "🟡"}
@@ -34,17 +34,37 @@ class GitHub:
         # GitHub refuses diffs over ~20k lines with 406; the caller reports it, never truncates silently.
         return self._request("GET", f"/repos/{repo}/pulls/{number}", accept="application/vnd.github.diff").text
 
-    def post_review(self, repo: str, number: int, commit_id: str, body: str) -> dict:
-        payload = {"commit_id": commit_id, "event": "COMMENT", "body": body}
-        return self._request("POST", f"/repos/{repo}/pulls/{number}/reviews", json=payload).json()
+    def post_review(self, repo: str, number: int, commit_id: str, result: ReviewResult) -> dict:
+        """One review holding every inline comment: one notification, all-or-nothing.
+
+        If GitHub rejects the inline comments (422, e.g. the PR moved on since the
+        diff was fetched), the findings still reach the developer in the summary.
+        """
+        path = f"/repos/{repo}/pulls/{number}/reviews"
+        inline = [{"path": c.path, "line": c.line, "side": "RIGHT", "body": render_comment(c)} for c in result.comments]
+        payload = {"commit_id": commit_id, "event": "COMMENT", "body": render_summary(result, inline=True), "comments": inline}
+        try:
+            return self._request("POST", path, json=payload).json()
+        except GitHubError as e:
+            if "-> 422" not in str(e) or not inline:
+                raise
+        fallback = {"commit_id": commit_id, "event": "COMMENT", "body": render_summary(result, inline=False)}
+        return self._request("POST", path, json=fallback).json()
 
 
-def render_summary(result: ReviewResult) -> str:
+def render_comment(c: Comment) -> str:
+    return f"{SEVERITY_ICON[c.severity]} **{c.category}** ({c.severity}): {c.message}"
+
+
+def render_summary(result: ReviewResult, inline: bool = False) -> str:
     lines = ["### VibeReview"]
     if not result.comments:
         lines.append("No problems found in the changed lines.")
-    for c in result.comments:
-        lines.append(f"- {SEVERITY_ICON[c.severity]} **{c.category}** `{c.path}:{c.line}`: {c.message}")
+    elif inline:
+        counts = {s: sum(c.severity == s for c in result.comments) for s in SEVERITY_ICON}
+        lines.append("Found " + ", ".join(f"{n} {SEVERITY_ICON[s]} {s}" for s, n in counts.items() if n) + " (see inline comments).")
+    else:
+        lines += [f"- {render_comment(c)} `{c.path}:{c.line}`" for c in result.comments]
     if result.skipped:
         lines.append("\n<details><summary>Not reviewed</summary>\n")
         lines += [f"- {s}" for s in result.skipped]

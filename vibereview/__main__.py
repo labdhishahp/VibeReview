@@ -21,9 +21,8 @@ def run_action(env, llm, gh: GitHub) -> str:
         pr = json.load(fh)["pull_request"]
     repo, number = env["GITHUB_REPOSITORY"], pr["number"]
     result = review_diff(gh.pr_diff(repo, number), llm)
-    body = render_summary(result)
-    gh.post_review(repo, number, pr["head"]["sha"], body)
-    return body
+    gh.post_review(repo, number, pr["head"]["sha"], result)
+    return render_summary(result)
 
 
 def main(argv: list[str]) -> int:
