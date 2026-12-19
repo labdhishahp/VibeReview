@@ -121,7 +121,10 @@ quality unmeasurable.
 | LLM key rejected | job failed, worker stops: one wasted request, not a queue's worth |
 | Malformed model reply | same as above: a retry may succeed |
 | File too large / budget used up | posted at once (a retry would skip it again), listed as not reviewed, carried into the next push |
-| GitHub 5xx before posting | job retried with backoff |
+| GitHub 5xx / 429 / rate-limit 403 before posting | job retried with backoff |
+| GitHub 404 / other 403 (repo gone, permission removed) | job failed at once: a retry cannot succeed |
+| Diff too large for GitHub (406) | one "too large to review" notice, no retry |
+| Daily model request budget spent (`llm_usage`) | job deferred to the next UTC day without using an attempt |
 | Inline comments rejected (422) | findings posted in the summary |
 | Worker crash | lease expires, another worker resumes; a posted review is adopted, not reposted |
 | Database connection lost | worker reconnects with backoff (1 s .. 60 s) instead of exiting |

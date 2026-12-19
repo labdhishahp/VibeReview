@@ -58,6 +58,7 @@ pytest                    # database tests run on a throwaway local Postgres (pg
 | `DATABASE_URL` | App mode; Supabase **Session pooler** string |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET` | App mode |
 | `RUN_WORKER=1` | run the worker inside the web process (free hosting) |
+| `LLM_DAILY_REQUESTS` | model requests per UTC day across all workers (default 45; free tier allows 50) |
 
 Any OpenAI-compatible endpoint works: set `LLM_BASE_URL` and `LLM_MODEL`.
 
@@ -100,7 +101,7 @@ webhook at it. The dashboard is at `/`, JSON metrics at `/stats`, health at `/he
 ## Known limitations
 
 - Usages are found by name (`git grep -w`), so common names can match unrelated code.
-- Diffs over GitHub's limit (~20k lines) cannot be fetched; such PRs fail with a clear error.
+- Diffs over GitHub's limit (~20k lines) cannot be fetched; such PRs get a one-line "too large" notice.
 - Token counts are estimated at ~4 characters per token.
 - On free hosting the service sleeps when idle; the first event after a quiet spell is slow.
 - The evaluation set is small (8 cases): it catches regressions, it does not prove accuracy.

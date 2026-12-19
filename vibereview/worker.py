@@ -16,7 +16,7 @@ import httpx
 import psycopg
 
 from . import db
-from .github import GitHub, GitHubError, installation_token
+from .github import GitHub, GitHubError, installation_token, render_comment
 from .llm import LLMAuthError, LLMError
 from .context import caller_context, checkout
 from .diff import parse
@@ -31,6 +31,15 @@ class ModelUnavailable(LLMError):
 
 class LeaseLost(Exception):
     """Another worker reclaimed this job; stop without touching it."""
+
+
+class BudgetExhausted(Exception):
+    """Today's model request budget is spent; try again tomorrow."""
+
+
+def daily_budget() -> int:
+    # Free OpenRouter models allow 50 requests a day; keep a little headroom for manual runs.
+    return int(os.environ.get("LLM_DAILY_REQUESTS") or 45)
 
 
 TOKEN_TTL = 50 * 60  # installation tokens live 60 min; refresh early
@@ -62,6 +71,12 @@ def keep_lease(conn, job: db.Job) -> None:
         raise LeaseLost(f"job {job.id} was reclaimed by another worker")
 
 
+def before_model_call(conn, job: db.Job) -> None:
+    keep_lease(conn, job)
+    if conn is not None and db.spend_request(conn) > daily_budget():
+        raise BudgetExhausted(f"daily model request budget ({daily_budget()}) used up")
+
+
 def review_pr(job: db.Job, gh: GitHub, llm, conn) -> str | None:
     """Review one PR. Returns a note when the job ended without posting."""
     pr = gh.pr(job.repo, job.pr)
@@ -77,11 +92,20 @@ def review_pr(job: db.Job, gh: GitHub, llm, conn) -> str | None:
         db.mark_posted(conn, job.id, existing)
         return "already posted; recovered after a crash"
     started = time.monotonic()
-    diff = gh.pr_diff(job.repo, job.pr)
+    try:
+        diff = gh.pr_diff(job.repo, job.pr)
+    except GitHubError as e:
+        if e.status != 406:
+            raise
+        # GitHub will not produce diffs this large; say so once instead of failing silently.
+        review = gh.post_notice(job.repo, job.pr, job.head_sha,
+                                "This pull request is too large for GitHub to provide a diff, so it was not reviewed.")
+        db.mark_posted(conn, job.id, review["id"])
+        return "diff too large to review"
     only_lines = review_scope(job, gh, conn, diff)
     with tempfile.TemporaryDirectory() as tree:
         result = review_diff(diff, llm, context_for=usages_from(job, gh, tree), only_lines=only_lines,
-                             before_batch=lambda: keep_lease(conn, job))
+                             before_batch=lambda: before_model_call(conn, job))
     if result.model_failed and job.attempts < db.MAX_ATTEMPTS:
         # Post nothing and record nothing: the job retries with backoff, and this commit
         # is not marked reviewed. On the last attempt the partial review is posted and its
@@ -96,12 +120,14 @@ def review_pr(job: db.Job, gh: GitHub, llm, conn) -> str | None:
     ids = {}
     if review["inline"]:
         try:
-            ids = {(c["path"], c["line"]): c["id"] for c in gh.review_comments(job.repo, job.pr, review["id"])}
+            # Keyed by body too: two comments on one line must keep their own ids.
+            ids = {(c["path"], c["line"], c["body"]): c["id"]
+                   for c in gh.review_comments(job.repo, job.pr, review["id"])}
         except (GitHubError, httpx.HTTPError) as e:
             log.warning("job %s: posted, but comment ids unavailable (%s); feedback will skip it", job.id, e)
     db.save_review(conn, job.id, llm.model, PROMPT_VERSION, result.prompt_tokens, result.completion_tokens,
                    int((time.monotonic() - started) * 1000),
-                   [(c, ids.get((c.path, c.line))) for c in result.comments], result.unreviewed)
+                   [(c, ids.get((c.path, c.line, render_comment(c)))) for c in result.comments], result.unreviewed)
     return None
 
 
@@ -169,10 +195,16 @@ def run_once(conn, github_for, llm) -> bool:
         note = review_pr(job, gh, llm, conn) if job.kind == "review" else collect_feedback(job, gh, conn)
     except LeaseLost as e:
         log.warning("%s; leaving it to that worker", e)  # its row is not ours to update
+    except BudgetExhausted as e:
+        db.defer_to_tomorrow(conn, job, str(e))
+        log.warning("job %s deferred: %s", job.id, e)
     except LLMAuthError as e:
         db.fail(conn, job, str(e), retry=False)
         raise  # a rejected key fails every job: stop the worker instead of burning the queue
-    except (GitHubError, LLMError, httpx.HTTPError) as e:
+    except GitHubError as e:
+        db.fail(conn, job, str(e)[:500], retry=e.retryable)
+        log.warning("job %s failed (%s): %s", job.id, "will retry" if e.retryable else "permanent", e)
+    except (LLMError, httpx.HTTPError) as e:
         db.fail(conn, job, str(e)[:500], retry=True)
         log.warning("job %s failed: %s", job.id, e)
     except Exception as e:  # a bug: record it, never retry a deterministic crash

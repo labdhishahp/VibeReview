@@ -120,7 +120,7 @@ def test_failed_attempts_are_not_a_baseline(conns):
 def test_migrations_apply_once_and_adopt_a_pre_migration_database(conns):
     a, _ = conns
     db.init(a)  # second start: nothing to do
-    assert [v for (v,) in a.execute("select version from schema_migrations order by 1")] == [1, 2, 3]
+    assert [v for (v,) in a.execute("select version from schema_migrations order by 1")] == [1, 2, 3, 4]
     a.execute("drop table schema_migrations")  # a database created before versioned migrations
     db.init(a)
     assert a.execute("select count(*) from schema_migrations").fetchone() == (len(db.MIGRATIONS),)
@@ -149,3 +149,15 @@ def test_lease_renewal_is_fenced_by_attempt_number(conns):
     db.mark_posted(b, reclaimed.id, 99)
     a.execute("update reviews set status = 'queued'")
     assert db.claim(a).github_review_id == 99
+
+
+def test_daily_request_budget_counts_and_defers(conns):
+    a, b = conns
+    assert [db.spend_request(a), db.spend_request(b), db.spend_request(a)] == [1, 2, 3]  # shared across workers
+    add(a)
+    job = db.claim(a)
+    db.defer_to_tomorrow(a, job, "budget")
+    status, attempts, tomorrow = a.execute(
+        "select status, attempts, available_at > now() from reviews").fetchone()
+    assert (status, attempts, tomorrow) == ("queued", 0, True)  # no attempt used up
+    assert db.claim(a) is None

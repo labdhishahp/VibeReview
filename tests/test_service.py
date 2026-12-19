@@ -87,7 +87,8 @@ def fake_github(head_sha="abc", state="open", review_status=200, comments_status
             posted.append(json.loads(req.content))
             return httpx.Response(review_status, json={"id": 77})
         if path.endswith("/reviews/77/comments"):
-            return httpx.Response(comments_status, json=[{"id": 501, "path": "app/users.py", "line": 11}])
+            body = "🟡 **maintainability** (low): Mock review: set OPENROUTER_API_KEY for real reviews."
+            return httpx.Response(comments_status, json=[{"id": 501, "path": "app/users.py", "line": 11, "body": body}])
         if path.endswith("/reactions"):
             return httpx.Response(200, json=[{"content": c} for c in (reactions or {}).get(path.split("/")[-2], [])])
         if "/compare/" in path:
@@ -113,6 +114,8 @@ class FakeQueue:
         monkeypatch.setattr(db, "claim", lambda conn: self.jobs.pop(0) if self.jobs else None)
         monkeypatch.setattr(db, "save_review", lambda conn, *a: self.saved.append(a))
         monkeypatch.setattr(db, "mark_posted", lambda conn, jid, rid: self.marked.append(rid))
+        monkeypatch.setattr(db, "spend_request", lambda conn: 1)
+        monkeypatch.setattr(db, "defer_to_tomorrow", lambda conn, j, detail: self.outcomes.append(("deferred", detail)))
         monkeypatch.setattr(db, "pending_feedback", lambda conn, repo, pr: self.pending)
         monkeypatch.setattr(db, "save_feedback", lambda conn, rows: self.saved.append(rows))
         monkeypatch.setattr(db, "finish", lambda conn, jid, note=None: self.outcomes.append(("done", note)))
@@ -422,3 +425,68 @@ def test_run_worker_without_app_credentials_fails_startup(monkeypatch):
     with pytest.raises(RuntimeError, match="GITHUB_APP_ID"):
         with TestClient(app_mod.app):
             pass
+
+
+
+# --- error classification, oversized diffs, daily budget ------------------------
+
+@pytest.mark.parametrize("status,body,retry", [
+    (404, "Not Found", False), (403, "Resource not accessible by integration", False),
+    (403, "API rate limit exceeded", True), (502, "Bad Gateway", True), (429, "slow down", True),
+])
+def test_only_transient_github_errors_are_retried(monkeypatch, status, body, retry):
+    q = FakeQueue([job()]); q.install(monkeypatch)
+    gh = GitHub("t", client=httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(status, text=body))))
+    worker.run_once(None, lambda inst: gh, MockLLM())
+    assert q.outcomes[0][0] == ("retry" if retry else "failed")
+
+
+def test_oversized_diff_gets_one_notice_and_no_retry(monkeypatch):
+    q = FakeQueue([job()]); q.install(monkeypatch)
+    posted = []
+
+    def handler(req):
+        if req.method == "POST":
+            posted.append(json.loads(req.content))
+            return httpx.Response(200, json={"id": 88})
+        if req.headers["Accept"] == "application/vnd.github.diff":
+            return httpx.Response(406, text="diff too large")
+        return httpx.Response(200, json={"head": {"sha": "abc"}, "state": "open"})
+
+    gh = GitHub("t", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    worker.run_once(None, lambda inst: gh, Scripted(AssertionError("no model call")))
+    (notice,) = posted
+    assert "too large" in notice["body"] and q.marked == [88]
+    assert q.outcomes == [("done", "diff too large to review")]
+
+
+def test_spent_budget_defers_the_job_without_posting(monkeypatch):
+    q = FakeQueue([job()]); q.install(monkeypatch)
+    monkeypatch.setattr(db, "renew_lease", lambda conn, j: True)
+    monkeypatch.setattr(db, "spend_request", lambda conn: 46)
+    monkeypatch.setenv("LLM_DAILY_REQUESTS", "45")
+    gh = fake_github()
+    worker.run_once(object(), lambda inst: gh, Scripted(AssertionError("over budget: no model call")))
+    assert gh.posted == [] and q.outcomes == [("deferred", "daily model request budget (45) used up")]
+
+
+def test_two_comments_on_one_line_keep_their_own_ids(monkeypatch):
+    two = json.dumps({"comments": [
+        {"path": "app/users.py", "line": 11, "severity": "high", "category": "bug", "message": "first"},
+        {"path": "app/users.py", "line": 11, "severity": "low", "category": "performance", "message": "second"}]})
+    q = FakeQueue([job()]); q.install(monkeypatch)
+
+    def handler(req):
+        if req.url.path.endswith("/reviews/77/comments"):
+            from vibereview.github import render_comment
+            from vibereview.review import Comment
+            cs = json.loads(two)["comments"]
+            return httpx.Response(200, json=[{"id": 600 + i, "path": c["path"], "line": c["line"],
+                                              "body": render_comment(Comment(**c))} for i, c in enumerate(cs)])
+        return base(req)
+
+    base = fake_github().client._transport.handler
+    gh = GitHub("t", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    worker.run_once(None, lambda inst: gh, Scripted(two))
+    posted = q.saved[0][-2]
+    assert sorted(gid for _, gid in posted) == [600, 601]

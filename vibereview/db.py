@@ -78,6 +78,10 @@ MIGRATIONS: list[tuple[int, str]] = [
            alter table schema_migrations enable row level security;"""),
     # Set the moment a review is posted: a job reclaimed after a crash must not post again.
     (3, "alter table reviews add column if not exists github_review_id bigint;"),
+    # Model requests per UTC day: free tiers cap requests, and a shared counter is the
+    # only way several workers can respect that cap together.
+    (4, """create table if not exists llm_usage (day date primary key, requests int not null);
+           alter table llm_usage enable row level security;"""),
 ]
 
 
@@ -167,6 +171,24 @@ def renew_lease(conn, job: Job) -> bool:
         (LEASE_SECONDS, job.id, job.attempts),
     )
     return cur.rowcount == 1
+
+
+def spend_request(conn) -> int:
+    """Count one model request against today's (UTC) budget; returns today's total."""
+    return conn.execute(
+        """insert into llm_usage (day, requests) values ((now() at time zone 'utc')::date, 1)
+           on conflict (day) do update set requests = llm_usage.requests + 1 returning requests"""
+    ).fetchone()[0]
+
+
+def defer_to_tomorrow(conn, job: Job, detail: str) -> None:
+    """Requeue for the next UTC day without using up an attempt."""
+    conn.execute(
+        """update reviews set status = 'queued', attempts = attempts - 1, lease_until = null, detail = %s,
+                  available_at = date_trunc('day', now() at time zone 'utc') at time zone 'utc' + interval '1 day'
+           where id = %s""",
+        (detail, job.id),
+    )
 
 
 def mark_posted(conn, job_id: int, github_review_id: int) -> None:

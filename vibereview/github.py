@@ -15,7 +15,14 @@ SUMMARY_TITLE = "### VibeReview"
 
 
 class GitHubError(Exception):
-    pass
+    def __init__(self, message: str, status: int = 0):
+        super().__init__(message)
+        self.status = status
+
+    @property
+    def retryable(self) -> bool:
+        """5xx and rate limits may pass; other 4xx (gone, forbidden, too large) will not."""
+        return self.status >= 500 or self.status == 429 or (self.status == 403 and "rate limit" in str(self).lower())
 
 
 class GitHub:
@@ -32,7 +39,7 @@ class GitHub:
         headers = {**self.headers, **({"Accept": accept} if accept else {})}
         r = self.client.request(method, API + path, headers=headers, **kw)
         if r.status_code >= 400:
-            raise GitHubError(f"{method} {path} -> {r.status_code}: {r.text[:200]}")
+            raise GitHubError(f"{method} {path} -> {r.status_code}: {r.text[:200]}", r.status_code)
         return r
 
     def pr(self, repo: str, number: int) -> dict:
@@ -60,6 +67,10 @@ class GitHub:
         return next((r["id"] for r in reviews
                      if r.get("commit_id") == commit_id and (r.get("body") or "").startswith(SUMMARY_TITLE)), None)
 
+    def post_notice(self, repo: str, number: int, commit_id: str, text: str) -> dict:
+        payload = {"commit_id": commit_id, "event": "COMMENT", "body": f"{SUMMARY_TITLE}\n{text}"}
+        return self._request("POST", f"/repos/{repo}/pulls/{number}/reviews", json=payload).json()
+
     def post_review(self, repo: str, number: int, commit_id: str, result: ReviewResult) -> dict:
         """One review holding every inline comment: one notification, all-or-nothing.
 
@@ -72,7 +83,7 @@ class GitHub:
         try:
             return {**self._request("POST", path, json=payload).json(), "inline": bool(inline)}
         except GitHubError as e:
-            if "-> 422" not in str(e) or not inline:
+            if e.status != 422 or not inline:
                 raise
         fallback = {"commit_id": commit_id, "event": "COMMENT", "body": render_summary(result, inline=False)}
         return {**self._request("POST", path, json=fallback).json(), "inline": False}
