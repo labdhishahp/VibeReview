@@ -51,13 +51,15 @@ cp .env.example .env      # fill in what you need; see the table below
 pytest                    # database tests run on a throwaway local Postgres (pgserver), never DATABASE_URL
 ```
 
+Full reference with sources for every value: [docs/deployment.md](docs/deployment.md).
+
 | Variable | Needed for |
 |---|---|
-| `OPENROUTER_API_KEY` | real reviews (unset: a mock model, no network) |
+| `OPENROUTER_API_KEY` | required by the worker and the Action; only `review <file.diff>` falls back to a mock without it |
 | `LLM_MODEL`, `LLM_MAX_OUTPUT_TOKENS`, `LLM_REASONING_EFFORT`, `LLM_BASE_URL` | optional; default `nvidia/nemotron-3-ultra-550b-a55b:free`, 4000, `low`, OpenRouter |
 | `DATABASE_URL` | App mode; Supabase **Session pooler** string |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET` | App mode |
-| `RUN_WORKER=1` | run the worker inside the web process (free hosting) |
+| `RUN_WORKER=1` | run the worker inside the web process (single-service hosting; leave unset on Railway) |
 | `ALLOWED_INSTALLATIONS` | comma-separated installation ids allowed to use this deployment (unset: all) |
 | `LLM_DAILY_REQUESTS` | model requests per UTC day across all workers (default 45; free tier allows 50) |
 
@@ -82,20 +84,12 @@ python -m vibereview worker                # or set RUN_WORKER=1 above
 python eval/run_eval.py
 ```
 
-### Registering the GitHub App
+### Deploying
 
-1. GitHub → Settings → Developer settings → GitHub Apps → New.
-2. Webhook URL: `https://<your-host>/webhook`; set a webhook secret (`GITHUB_WEBHOOK_SECRET`).
-3. Permissions: **Pull requests: read & write**, **Contents: read**, **Metadata: read**. Nothing else.
-4. Subscribe to the **Pull request** event.
-5. Generate a private key; put its PEM text in `GITHUB_APP_PRIVATE_KEY` (newlines as `\n`) and the App ID in `GITHUB_APP_ID`.
-6. Install the app on a repository and open a PR.
-
-### Deploying (Render, free)
-
-`render.yaml` defines one free web service that also runs the worker. Create it
-from the blueprint, set the secrets in the dashboard, and point the GitHub App's
-webhook at it. The dashboard is at `/`, JSON metrics at `/stats`, health at `/health`.
+Railway (web service + worker service), Supabase and the GitHub App are set up in
+[docs/deployment.md](docs/deployment.md): every variable, where to get it, the
+exact Railway settings, and a verification checklist. Check a configuration with
+`python -m vibereview check web` or `python -m vibereview check worker`.
 
 ## Data policy
 
@@ -118,7 +112,7 @@ guarantee.
 - Usages are found by name (`git grep -w`), so common names can match unrelated code.
 - Diffs over GitHub's limit (~20k lines) cannot be fetched; such PRs get a one-line "too large" notice.
 - Token counts are estimated at ~4 characters per token.
-- On free hosting the service sleeps when idle; the first event after a quiet spell is slow.
+- A host that sleeps when idle (e.g. Railway's serverless option) makes the first event after a quiet spell slow; keep it off for the web service.
 - The evaluation set is small (8 cases): it catches regressions, it does not prove accuracy.
 - A webhook GitHub could not deliver (e.g. while a free host was waking up) is not
   retried automatically; redeliver it from the app's "Advanced" settings page.
