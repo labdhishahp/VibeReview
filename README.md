@@ -120,6 +120,10 @@ guarantee.
 - Token counts are estimated at ~4 characters per token.
 - On free hosting the service sleeps when idle; the first event after a quiet spell is slow.
 - The evaluation set is small (8 cases): it catches regressions, it does not prove accuracy.
+- A webhook GitHub could not deliver (e.g. while a free host was waking up) is not
+  retried automatically; redeliver it from the app's "Advanced" settings page.
+- A retry after a model failure re-runs every batch, including ones that succeeded.
+- Only direct dependencies are pinned; transitive ones resolve at install time.
 
 ## Future improvements
 
