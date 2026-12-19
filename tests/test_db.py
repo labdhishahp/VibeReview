@@ -161,3 +161,33 @@ def test_daily_request_budget_counts_and_defers(conns):
         "select status, attempts, available_at > now() from reviews").fetchone()
     assert (status, attempts, tomorrow) == ("queued", 0, True)  # no attempt used up
     assert db.claim(a) is None
+
+
+def test_live_database_from_stage4_upgrades_cleanly_and_keeps_its_data(url):
+    """The live Supabase schema is the Stage 4 one (tests/data/live_schema_stage4.sql).
+    Replay it here, with data, and apply today's migrations: no live database involved."""
+    from pathlib import Path
+
+    old_sql = (Path(__file__).parent / "data" / "live_schema_stage4.sql").read_text()
+    conn = db.connect(url)
+    conn.execute("drop schema if exists live_replica cascade")
+    conn.execute("create schema live_replica")
+    conn.execute("set search_path to live_replica")
+    try:
+        conn.execute(old_sql)
+        conn.execute("""insert into reviews (installation_id, repo, pr, head_sha, status, model)
+                        values (1, 'o/r', 5, 'old', 'done', 'glm')""")
+        conn.execute("""insert into comments (review_id, path, line, severity, category, message)
+                        values (1, 'a.py', 3, 'high', 'bug', 'kept')""")
+        db.init(conn)
+        db.init(conn)  # a restart applies nothing twice
+        assert [v for (v,) in conn.execute("select version from schema_migrations order by 1")] == [1, 2, 3, 4]
+        assert db.last_review(conn, "o/r", 5) == db.LastReview(sha="old", unreviewed=[])
+        assert conn.execute("select message from comments").fetchone() == ("kept",)
+        rls = dict(conn.execute("""select c.relname, c.relrowsecurity from pg_class c
+                                   join pg_namespace n on n.oid = c.relnamespace
+                                   where n.nspname = 'live_replica' and c.relkind = 'r'""").fetchall())
+        assert rls == {"reviews": True, "comments": True, "schema_migrations": True, "llm_usage": True}
+    finally:
+        conn.execute("drop schema live_replica cascade")
+        conn.close()
