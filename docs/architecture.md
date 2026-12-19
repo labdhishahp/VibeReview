@@ -140,11 +140,17 @@ quality unmeasurable.
   hour from a JWT signed with the app's private key; no long-lived token exists.
 - The checkout passes the token in an HTTP header, never in the URL, so it
   cannot leak through error messages or `.git/config`.
-- Secrets in added lines are redacted before the model sees them and reported by
-  a deterministic comment.
+- Secrets are redacted from everything sent to the model (added, context and
+  removed lines, and usages from other files). Secrets the PR adds also get a
+  deterministic comment; the model's own comment on that line is dropped.
 - The diff is untrusted input: the prompt says so, the model has no tools, and
-  its output is only ever parsed into comments. `@mentions` in model text are
-  neutralized so a crafted PR cannot make the bot ping people.
+  its output is only ever parsed into comments. Model text is neutralized before
+  posting (`@mentions`, markdown links and images, autolinks, HTML), so a crafted
+  PR cannot make the bot ping people or post phishing links under its name.
+- Provider error text never appears on a PR; it goes to logs and the database.
+- `ALLOWED_INSTALLATIONS` limits which installations can spend the model quota;
+  the GitHub App should also be registered as private ("Only on this account").
+- Free model providers may retain prompts: see the README's data policy.
 - App permissions: pull requests read/write, contents read, metadata read.
 - `/stats` exposes aggregates only, never repo names or code.
 

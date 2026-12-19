@@ -22,15 +22,19 @@ PATTERNS = [
 ]
 
 
+def redact(text: str) -> str:
+    for p in PATTERNS:
+        text = p.sub(lambda m: m[0].replace(m[m.lastindex or 0], "[REDACTED]"), text)
+    return text
+
+
 def find_secrets(f: FileDiff) -> list[int]:
-    """Redact secrets in added lines (in place) and return their line numbers."""
-    lines = []
-    for n, text in f.added.items():
-        redacted = text
-        for p in PATTERNS:
-            redacted = p.sub(lambda m: m[0].replace(m[m.lastindex or 0], "[REDACTED]"), redacted)
-        if redacted != text:
-            lines.append(n)
-            f.added[n] = redacted
-            f.numbered = [f"L{n} + {redacted}" if row == f"L{n} + {text}" else row for row in f.numbered]
+    """Redact secrets anywhere in the file's patch (in place); return the added lines that had one.
+
+    Context and removed lines are redacted too, since they also reach the model, but only
+    added lines get a comment: the PR did not introduce the others."""
+    lines = [n for n, text in f.added.items() if redact(text) != text]
+    f.added = {n: redact(t) for n, t in f.added.items()}
+    f.removed = {n: redact(t) for n, t in f.removed.items()}
+    f.numbered = [redact(row) for row in f.numbered]
     return lines

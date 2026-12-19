@@ -58,6 +58,7 @@ pytest                    # database tests run on a throwaway local Postgres (pg
 | `DATABASE_URL` | App mode; Supabase **Session pooler** string |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET` | App mode |
 | `RUN_WORKER=1` | run the worker inside the web process (free hosting) |
+| `ALLOWED_INSTALLATIONS` | comma-separated installation ids allowed to use this deployment (unset: all) |
 | `LLM_DAILY_REQUESTS` | model requests per UTC day across all workers (default 45; free tier allows 50) |
 
 Any OpenAI-compatible endpoint works: set `LLM_BASE_URL` and `LLM_MODEL`.
@@ -91,6 +92,16 @@ python eval/run_eval.py
 `render.yaml` defines one free web service that also runs the worker. Create it
 from the blueprint, set the secrets in the dashboard, and point the GitHub App's
 webhook at it. The dashboard is at `/`, JSON metrics at `/stats`, health at `/health`.
+
+## Data policy
+
+Diffs and short snippets of surrounding code are sent to the configured model
+provider. OpenRouter's free (`:free`) models are often served by providers that
+log prompts or train on them. **Do not install VibeReview on private or company
+repositories while using a free model.** For those, use a paid model with a
+no-retention policy (set `LLM_MODEL` / `LLM_BASE_URL`). Secrets matching known
+patterns are redacted from everything sent, but redaction is a safety net, not a
+guarantee.
 
 ## Assumptions
 

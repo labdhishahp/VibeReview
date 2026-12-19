@@ -38,7 +38,7 @@ def main(argv: list[str]) -> int:
         result = review_diff(diff, llm, context_for=lambda files: caller_context(REPO, files))
         unavailable = [s for s in result.skipped if s.transient]
         if unavailable:
-            print(f"Stopped at {name}: {unavailable[0].path}: {unavailable[0].reason}\n"
+            print(f"Stopped at {name}: {unavailable[0].path}: {unavailable[0].detail or unavailable[0].reason}\n"
                   "No results written; scores from a partial run would mislead.")
             return 1
         found = [e for e in expected if any(hit(c, e) for c in result.comments)]

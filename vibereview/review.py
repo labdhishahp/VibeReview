@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from .diff import FileDiff, parse
 from .llm import LLMAuthError, LLMError
-from .scrub import find_secrets
+from .scrub import find_secrets, redact
 
 PROMPT_VERSION = "v3"  # v2: usages as context; v3: untrusted-input warning
 
@@ -62,7 +62,8 @@ class ModelReply(BaseModel):
 
 class Skipped(BaseModel):
     path: str
-    reason: str
+    reason: str  # shown publicly on the PR
+    detail: str = ""  # provider error text: logs and database only
     # True: the model failed (unavailable, invalid reply) and a later attempt may succeed.
     # False: size or budget; the same diff will be skipped again.
     transient: bool
@@ -125,6 +126,14 @@ def parse_reply(text: str) -> list[Comment]:
     return ModelReply.model_validate(json.loads(m[0])).comments
 
 
+def neutralize(text: str) -> str:
+    """Model text is posted under our name and may echo a crafted PR: no @mentions,
+    rendered links or images, autolinks or HTML. A zero-width space breaks each one."""
+    text = re.sub(r"@(?=\w)", "@\u200b", text)
+    text = text.replace("](", "]\u200b(").replace("://", ":\u200b//")
+    return text.replace("<", "&lt;").replace(">", "&gt;")
+
+
 def review_batch(files: list[FileDiff], llm, result: ReviewResult, context: dict[str, str],
                  flagged: set[tuple[str, int]]) -> None:
     by_path = {f.path: f for f in files}
@@ -133,7 +142,8 @@ def review_batch(files: list[FileDiff], llm, result: ReviewResult, context: dict
     except LLMAuthError:
         raise  # a bad key fails the whole review; retrying per batch would only repeat it
     except LLMError as e:
-        result.skipped += [Skipped(path=p, reason=f"model unavailable ({e})", transient=True) for p in by_path]
+        result.skipped += [Skipped(path=p, reason="model unavailable", detail=str(e)[:300], transient=True)
+                           for p in by_path]
         return
     result.prompt_tokens += reply.prompt_tokens
     result.completion_tokens += reply.completion_tokens
@@ -148,8 +158,7 @@ def review_batch(files: list[FileDiff], llm, result: ReviewResult, context: dict
         if (c.path, c.line) in flagged:
             continue  # the secret detector already commented here; a second comment is noise
         if f and c.line in f.added:  # models invent paths and line numbers; GitHub rejects them
-            # Model text is posted under our name: no @mentions pinging people or teams.
-            result.comments.append(c.model_copy(update={"message": re.sub(r"@(?=\w)", "@\u200b", c.message)}))
+            result.comments.append(c.model_copy(update={"message": neutralize(c.message)}))
 
 
 def review_diff(diff_text: str, llm, max_total_tokens: int = MAX_TOTAL_TOKENS,
@@ -173,7 +182,8 @@ def review_diff(diff_text: str, llm, max_total_tokens: int = MAX_TOTAL_TOKENS,
                 message="This looks like a hardcoded credential. Move it to an environment variable or "
                         "secret store, and rotate it: it is now in the git history."))
         candidates.append(f)
-    context = context_for(candidates) if context_for and candidates else {}
+    # Usages come from other files: they reach the model too, so they are redacted too.
+    context = {p: redact(t) for p, t in (context_for(candidates) if context_for and candidates else {}).items()}
     spent, batch, batch_cost = 0, [], 0
     for f in risk_order(candidates):
         cost = estimate_tokens(file_block(f, context))

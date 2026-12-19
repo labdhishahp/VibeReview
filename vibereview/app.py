@@ -55,6 +55,13 @@ def verify_signature(secret: str, body: bytes, signature: str) -> bool:
     return hmac.compare_digest(expected, signature)  # constant time: no timing side channel
 
 
+def installation_allowed(installation_id: int) -> bool:
+    """ALLOWED_INSTALLATIONS="123,456" limits who can spend this deployment's model quota.
+    Unset allows all: keep the GitHub App itself private ("Only on this account") then."""
+    allowed = os.environ.get("ALLOWED_INSTALLATIONS", "").strip()
+    return not allowed or str(installation_id) in {a.strip() for a in allowed.split(",")}
+
+
 def enqueue_job(kind: str, payload: dict) -> bool:
     pr = payload["pull_request"]
     with db.connect() as conn:
@@ -88,6 +95,8 @@ async def webhook(request: Request, x_hub_signature_256: str = Header(""), x_git
     if x_github_event != "pull_request":
         return {"ignored": x_github_event}  # ping, installation, ...
     payload = json.loads(body)
+    if not installation_allowed(payload["installation"]["id"]):
+        return {"ignored": "installation not allowed"}
     action, pr = payload["action"], payload["pull_request"]
     if action in REVIEW_ACTIONS and not pr.get("draft"):
         return {"queued": await run_in_threadpool(enqueue_job, "review", payload)}

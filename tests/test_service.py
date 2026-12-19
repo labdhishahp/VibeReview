@@ -490,3 +490,11 @@ def test_two_comments_on_one_line_keep_their_own_ids(monkeypatch):
     worker.run_once(None, lambda inst: gh, Scripted(two))
     posted = q.saved[0][-2]
     assert sorted(gid for _, gid in posted) == [600, 601]
+
+
+
+def test_events_from_other_installations_are_ignored(client, monkeypatch):
+    monkeypatch.setenv("ALLOWED_INSTALLATIONS", "1, 2")
+    assert send(client, "pull_request", pr_event("opened")).json() == {"ignored": "installation not allowed"}
+    monkeypatch.setenv("ALLOWED_INSTALLATIONS", "9")
+    assert send(client, "pull_request", pr_event("opened")).json() == {"queued": True}

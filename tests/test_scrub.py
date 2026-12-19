@@ -76,3 +76,32 @@ def test_default_model_is_nemotron_and_env_overrides(monkeypatch):
     assert llm_mod.from_env().model == "nvidia/nemotron-3-ultra-550b-a55b:free"
     monkeypatch.setenv("LLM_MODEL", "z-ai/glm-5.3:free")
     assert llm_mod.from_env().model == "z-ai/glm-5.3:free"
+
+
+def test_secrets_in_context_removed_lines_and_usages_never_reach_the_model():
+    diff = ("diff --git a/cfg.py b/cfg.py\n--- a/cfg.py\n+++ b/cfg.py\n@@ -1,3 +1,3 @@\n"
+            ' TOKEN = "prod-1111111111111111"\n-OLD_SECRET = "prod-2222222222222222"\n+timeout = 31\n')
+    llm = Recorder()
+    result = review_diff(diff, llm, context_for=lambda files: {"cfg.py": 'deploy.py:3: api_key = "prod-3333333333333333"'})
+    (prompt,) = llm.prompts
+    assert not any(f"prod-{d * 16}" in prompt for d in "123")
+    assert result.comments == []  # the PR did not add these secrets: no comment, just redaction
+
+
+def test_model_text_cannot_render_links_images_or_html():
+    msg = "See [docs](https://evil.example) ![x](https://t.example/p.png) <img src=x> http://bare.example"
+    reply = json.dumps({"comments": [{"path": "cfg.py", "line": 4, "severity": "low", "category": "bug", "message": msg}]})
+    out = review_diff(DIFF, Recorder(reply)).comments[-1].message
+    assert "](" not in out and "://" not in out and "<img" not in out
+
+
+def test_provider_error_text_stays_out_of_the_public_summary():
+    from vibereview.github import render_summary
+    from vibereview.llm import LLMError
+
+    class Down(Recorder):
+        def complete(self, system, user, retries=None):
+            raise LLMError('LLM busy (429): {"metadata": {"provider_name": "internal-gw-7"}}')
+
+    result = review_diff(DIFF, Down())
+    assert "internal-gw-7" not in render_summary(result) and "internal-gw-7" in result.skipped[0].detail

@@ -111,7 +111,7 @@ def review_pr(job: db.Job, gh: GitHub, llm, conn) -> str | None:
         # is not marked reviewed. On the last attempt the partial review is posted and its
         # unreviewed files are carried into the next push's scope.
         first = next(s for s in result.skipped if s.transient)
-        raise ModelUnavailable(f"{len(result.unreviewed)} file(s) not reviewed: {first.reason}"[:300])
+        raise ModelUnavailable(f"{len(result.unreviewed)} file(s) not reviewed: {first.detail or first.reason}"[:300])
     keep_lease(conn, job)  # fencing: never post for a job another worker now owns
     review = gh.post_review(job.repo, job.pr, job.head_sha, result)
     # From here the review is public: record that first, and let nothing below raise a
