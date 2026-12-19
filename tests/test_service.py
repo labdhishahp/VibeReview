@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from vibereview import app as app_mod
 from vibereview import db, worker
 from vibereview.github import GitHub, installation_token
-from vibereview.llm import LLMAuthError, MockLLM
+from vibereview.llm import Completion, LLMAuthError, LLMError, MockLLM
 
 SAMPLE = (Path(__file__).parent / "data" / "sample.diff").read_text()
 SECRET = "s3cret"
@@ -75,7 +75,8 @@ def job(**kw):
                      "head_sha": "abc", "attempts": 1, "created_at": datetime.now(timezone.utc), **kw})
 
 
-def fake_github(head_sha="abc", state="open", review_status=200, comments_status=200, compare=None, reactions=None):
+def fake_github(head_sha="abc", state="open", review_status=200, comments_status=200, compare=None, reactions=None,
+                diff=SAMPLE):
     posted = []
 
     def handler(req):
@@ -90,7 +91,7 @@ def fake_github(head_sha="abc", state="open", review_status=200, comments_status
         if "/compare/" in path:
             return httpx.Response(404) if compare is None else httpx.Response(200, text=compare)
         if req.headers["Accept"] == "application/vnd.github.diff":
-            return httpx.Response(200, text=SAMPLE)
+            return httpx.Response(200, text=diff)
         return httpx.Response(200, json={"head": {"sha": head_sha}, "state": state})
 
     gh = GitHub("t", client=httpx.Client(transport=httpx.MockTransport(handler)))
@@ -99,12 +100,13 @@ def fake_github(head_sha="abc", state="open", review_status=200, comments_status
 
 
 class FakeQueue:
-    def __init__(self, jobs, pending=(), last_sha=None):
+    def __init__(self, jobs, pending=(), last_sha=None, unreviewed=()):
         self.jobs, self.outcomes, self.saved, self.pending = list(jobs), [], [], list(pending)
-        self.last_sha, self.checkouts = last_sha, []
+        self.last = db.LastReview(sha=last_sha, unreviewed=list(unreviewed)) if last_sha else None
+        self.checkouts = []
 
     def install(self, monkeypatch):
-        monkeypatch.setattr(db, "last_reviewed_sha", lambda conn, repo, pr: self.last_sha)
+        monkeypatch.setattr(db, "last_review", lambda conn, repo, pr: self.last)
         monkeypatch.setattr(worker, "checkout", lambda repo, sha, token, dest: self.checkouts.append(sha))
         monkeypatch.setattr(db, "claim", lambda conn: self.jobs.pop(0) if self.jobs else None)
         monkeypatch.setattr(db, "save_review", lambda conn, *a: self.saved.append(a))
@@ -119,7 +121,8 @@ def test_worker_reviews_and_finishes(monkeypatch):
     gh = fake_github()
     assert worker.run_once(None, lambda inst: gh, MockLLM()) is True
     assert q.outcomes == [("done", None)] and len(gh.posted) == 1
-    (job_id, model, version, *_tokens, posted), = q.saved
+    (job_id, model, version, *_tokens, posted, unreviewed), = q.saved
+    assert unreviewed == []
     assert (job_id, model) == (1, "mock") and [(c.path, c.line, gid) for c, gid in posted] == [("app/users.py", 11, 501)]
     assert worker.run_once(None, lambda inst: gh, MockLLM()) is False  # queue empty
 
@@ -128,7 +131,7 @@ def test_failure_after_posting_never_triggers_a_retry(monkeypatch):
     q = FakeQueue([job()]); q.install(monkeypatch)
     worker.run_once(None, lambda inst: fake_github(comments_status=502), MockLLM())
     assert q.outcomes == [("done", None)]  # posted once; ids missing is not worth a duplicate review
-    assert q.saved[0][-1][0][1] is None
+    assert q.saved[0][-2][0][1] is None
 
 
 def pending(cid, line, sha="abc"):
@@ -229,3 +232,87 @@ def test_nothing_new_since_last_review_skips_the_model_and_checkout(monkeypatch)
 
     worker.run_once(None, lambda inst: fake_github(compare=""), NoCalls())
     assert q.checkouts == [] and q.outcomes == [("done", None)]
+
+
+
+# --- Stage 7: partial reviews are never counted as complete --------------------
+
+class Scripted:
+    """Answers each model call from a list: a reply string, or an exception to raise."""
+
+    model = "scripted"
+
+    def __init__(self, *answers):
+        self.answers, self.prompts = list(answers), []
+
+    def complete(self, system, user, retries=None):
+        self.prompts.append(user)
+        answer = self.answers.pop(0) if self.answers else '{"comments": []}'
+        if isinstance(answer, Exception):
+            raise answer
+        return Completion(answer)
+
+
+def new_file(path, n):
+    body = "".join(f"+v{i} = {i}\n" for i in range(n))
+    return f"diff --git a/{path} b/{path}\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{n} @@\n{body}"
+
+
+TWO_BATCHES = new_file("a.py", 1100) + new_file("b.py", 1100)  # ~4.7k tokens each: one batch per file
+A_COMMENT = json.dumps({"comments": [{"path": "a.py", "line": 1, "severity": "high", "category": "bug", "message": "x"}]})
+
+
+@pytest.mark.parametrize("failure", [LLMError("LLM busy (429)"), "not json at all"])
+def test_model_failure_retries_without_posting_or_advancing(monkeypatch, failure):
+    q = FakeQueue([job(attempts=1)]); q.install(monkeypatch)
+    gh = fake_github()
+    worker.run_once(None, lambda inst: gh, Scripted(failure))
+    assert gh.posted == [] and q.saved == []  # nothing public, nothing recorded as reviewed
+    (outcome, detail), = q.outcomes
+    assert outcome == "retry" and "not reviewed" in detail
+
+
+def test_partial_batch_failure_retries_then_posts_partial_on_last_attempt(monkeypatch):
+    # Attempt 1: batch a.py succeeds, batch b.py fails -> no post, retry.
+    q = FakeQueue([job(attempts=1)]); q.install(monkeypatch)
+    gh = fake_github(diff=TWO_BATCHES)
+    worker.run_once(None, lambda inst: gh, Scripted(A_COMMENT, LLMError("LLM busy (503)")))
+    assert gh.posted == [] and q.outcomes[0][0] == "retry"
+
+    # Last attempt, same failure -> post what was reviewed, record b.py as unreviewed.
+    q = FakeQueue([job(attempts=db.MAX_ATTEMPTS)]); q.install(monkeypatch)
+    gh = fake_github(diff=TWO_BATCHES)
+    worker.run_once(None, lambda inst: gh, Scripted(A_COMMENT, LLMError("LLM busy (503)")))
+    (review,) = gh.posted
+    assert [(c["path"], c["line"]) for c in review["comments"]] == [("a.py", 1)]
+    assert "`b.py`: model unavailable" in review["body"]  # the developer is told
+    assert q.saved[0][-1] == ["b.py"] and q.outcomes == [("done", None)]
+
+
+def test_retry_that_succeeds_posts_a_complete_review(monkeypatch):
+    q = FakeQueue([job(attempts=2)]); q.install(monkeypatch)
+    gh = fake_github(diff=TWO_BATCHES)
+    worker.run_once(None, lambda inst: gh, Scripted(A_COMMENT, '{"comments": []}'))
+    assert len(gh.posted) == 1 and q.saved[0][-1] == [] and q.outcomes == [("done", None)]
+
+
+def test_size_and_budget_skips_post_at_once_and_are_carried_forward(monkeypatch):
+    huge = new_file("huge.py", 3000)  # over the per-file cap: retrying cannot help
+    q = FakeQueue([job(attempts=1)]); q.install(monkeypatch)
+    gh = fake_github(diff=huge + SAMPLE)
+    worker.run_once(None, lambda inst: gh, MockLLM())
+    assert len(gh.posted) == 1 and q.outcomes == [("done", None)]
+    assert q.saved[0][-1] == ["huge.py"]
+
+
+def test_next_push_reviews_files_the_last_review_missed(monkeypatch):
+    # Last review covered app/users.py but not src/b.py. The new push only touched users.py line 12.
+    compare = ("diff --git a/app/users.py b/app/users.py\n--- a/app/users.py\n+++ b/app/users.py\n"
+               "@@ -12 +12 @@\n-    password = 1\n+    password = \"hunter2\"\n")
+    q = FakeQueue([job()], last_sha="old", unreviewed=["src/b.py"]); q.install(monkeypatch)
+    llm = Scripted()
+    worker.run_once(None, lambda inst: fake_github(compare=compare), llm)
+    (prompt,) = llm.prompts
+    assert "File: src/b.py" in prompt and 'L1 + print("b")' in prompt  # carried over in full
+    assert "L11 + " not in prompt  # users.py line 11 was reviewed last time: context only
+    assert q.saved[0][-1] == []  # now everything is covered

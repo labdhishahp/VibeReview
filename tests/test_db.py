@@ -79,9 +79,9 @@ def test_metrics_feedback_and_stats_round_trip(conns):
     add(a)
     job = db.claim(a)
     c = Comment(path="x.py", line=3, severity="high", category="bug", message="m")
-    db.save_review(a, job.id, "glm", "v1", 100, 20, 1500, [(c, 9001), (c, None)])
+    db.save_review(a, job.id, "glm", "v1", 100, 20, 1500, [(c, 9001), (c, None)], ["big.py"])
     db.finish(a, job.id)
-    assert db.last_reviewed_sha(a, "o/r", 5) == "s1"
+    assert db.last_review(a, "o/r", 5) == db.LastReview(sha="s1", unreviewed=["big.py"])
     (p,) = db.pending_feedback(a, "o/r", 5)  # only comments GitHub gave an id for
     assert (p.github_comment_id, p.path, p.line, p.review_sha) == (9001, "x.py", 3, "s1")
     db.save_feedback(a, [(p.id, 1, 0, True)])
@@ -89,3 +89,19 @@ def test_metrics_feedback_and_stats_round_trip(conns):
     s = db.stats(a)
     assert s["reviews_posted"] == 1 and s["prompt_tokens"] == 100 and s["comments"] == 2
     assert s["acted_on_rate"] == 1.0 and s["thumbs_up"] == 1
+
+
+def test_unreviewed_column_is_added_to_an_existing_table(conns):
+    a, _ = conns
+    a.execute("alter table reviews drop column unreviewed")  # a database created before Stage 7
+    db.init(a)
+    add(a)
+    assert a.execute("select unreviewed from reviews").fetchone() == ([],)
+
+
+def test_failed_attempts_are_not_a_baseline(conns):
+    a, _ = conns
+    add(a)
+    job = db.claim(a)
+    db.fail(a, job, "model unavailable", retry=True)
+    assert db.last_review(a, "o/r", 5) is None  # nothing posted, so the next push reviews everything

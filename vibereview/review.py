@@ -60,11 +60,28 @@ class ModelReply(BaseModel):
     comments: list[Comment]
 
 
+class Skipped(BaseModel):
+    path: str
+    reason: str
+    # True: the model failed (unavailable, invalid reply) and a later attempt may succeed.
+    # False: size or budget; the same diff will be skipped again.
+    transient: bool
+
+
 class ReviewResult(BaseModel):
     comments: list[Comment] = []
-    skipped: list[str] = []  # "path: reason", shown to the developer
+    skipped: list[Skipped] = []  # shown to the developer; never counted as reviewed
     prompt_tokens: int = 0
     completion_tokens: int = 0
+
+    @property
+    def unreviewed(self) -> list[str]:
+        return [s.path for s in self.skipped]
+
+    @property
+    def model_failed(self) -> bool:
+        return any(s.transient for s in self.skipped)
+
 
 
 def estimate_tokens(text: str) -> int:
@@ -116,14 +133,15 @@ def review_batch(files: list[FileDiff], llm, result: ReviewResult, context: dict
     except LLMAuthError:
         raise  # a bad key fails the whole review; retrying per batch would only repeat it
     except LLMError as e:
-        result.skipped += [f"{p}: model unavailable ({e})" for p in by_path]
+        result.skipped += [Skipped(path=p, reason=f"model unavailable ({e})", transient=True) for p in by_path]
         return
     result.prompt_tokens += reply.prompt_tokens
     result.completion_tokens += reply.completion_tokens
     try:
         comments = parse_reply(reply.text)
     except (ValueError, ValidationError):
-        result.skipped += [f"{p}: model reply was not valid review JSON" for p in by_path]
+        result.skipped += [Skipped(path=p, reason="model reply was not valid review JSON", transient=True)
+                           for p in by_path]
         return
     for c in comments:
         f = by_path.get(c.path)
@@ -158,10 +176,12 @@ def review_diff(diff_text: str, llm, max_total_tokens: int = MAX_TOTAL_TOKENS,
     for f in risk_order(candidates):
         cost = estimate_tokens(file_block(f, context))
         if cost > MAX_FILE_TOKENS:
-            result.skipped.append(f"{f.path}: change too large to review (~{cost} tokens)")
+            result.skipped.append(Skipped(path=f.path, reason=f"change too large to review (~{cost} tokens)",
+                                          transient=False))
             continue
         if spent + cost > max_total_tokens:
-            result.skipped.append(f"{f.path}: review budget used up by riskier files")
+            result.skipped.append(Skipped(path=f.path, reason="review budget used up by riskier files",
+                                          transient=False))
             continue
         if batch and batch_cost + cost > MAX_BATCH_TOKENS:
             review_batch(batch, llm, result, context, flagged)

@@ -99,6 +99,6 @@ def render_summary(result: ReviewResult, inline: bool = False) -> str:
         lines += [f"- {render_comment(c)} `{c.path}:{c.line}`" for c in result.comments]
     if result.skipped:
         lines.append("\n<details><summary>Not reviewed</summary>\n")
-        lines += [f"- {s}" for s in result.skipped]
+        lines += [f"- `{s.path}`: {s.reason}" for s in result.skipped]
         lines.append("\n</details>")
     return "\n".join(lines)

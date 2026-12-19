@@ -42,6 +42,9 @@ create table if not exists reviews (
     unique (repo, pr, head_sha, kind)
 );
 create index if not exists reviews_queue on reviews (available_at) where status in ('queued', 'running');
+-- Files a posted review did not cover; the next push reviews them in full. (Added after
+-- the first deploy of this table, hence the idempotent ALTER.)
+alter table reviews add column if not exists unreviewed text[] not null default '{}';
 
 -- One row per posted comment. Feedback lives here too: it is one-to-one with the
 -- comment, so a separate table would only add a join.
@@ -118,6 +121,11 @@ def claim(conn) -> Job | None:
         return cur.fetchone()
 
 
+class LastReview(BaseModel):
+    sha: str
+    unreviewed: list[str]
+
+
 class PendingFeedback(BaseModel):
     id: int
     github_comment_id: int
@@ -134,13 +142,13 @@ def finish(conn, job_id: int, detail: str | None = None) -> None:
 
 
 def save_review(conn, job_id: int, model: str, prompt_version: str, prompt_tokens: int,
-                completion_tokens: int, duration_ms: int, posted: list[tuple]) -> None:
+                completion_tokens: int, duration_ms: int, posted: list[tuple], unreviewed: list[str]) -> None:
     """posted: (Comment, github_comment_id or None). One transaction: metrics and comments together."""
     with conn.transaction():
         conn.execute(
             """update reviews set model = %s, prompt_version = %s, prompt_tokens = %s,
-                      completion_tokens = %s, duration_ms = %s where id = %s""",
-            (model, prompt_version, prompt_tokens, completion_tokens, duration_ms, job_id),
+                      completion_tokens = %s, duration_ms = %s, unreviewed = %s where id = %s""",
+            (model, prompt_version, prompt_tokens, completion_tokens, duration_ms, unreviewed, job_id),
         )
         with conn.cursor() as cur:
             cur.executemany(
@@ -150,13 +158,16 @@ def save_review(conn, job_id: int, model: str, prompt_version: str, prompt_token
             )
 
 
-def last_reviewed_sha(conn, repo: str, pr: int) -> str | None:
-    row = conn.execute(
-        """select head_sha from reviews where repo = %s and pr = %s and kind = 'review' and model is not null
-           order by finished_at desc limit 1""",
-        (repo, pr),
-    ).fetchone()
-    return row[0] if row else None
+def last_review(conn, repo: str, pr: int) -> LastReview | None:
+    """The latest posted review of this PR: its commit, and the files it did not cover."""
+    with conn.cursor(row_factory=class_row(LastReview)) as cur:
+        cur.execute(
+            """select head_sha as sha, unreviewed from reviews
+               where repo = %s and pr = %s and kind = 'review' and model is not null
+               order by finished_at desc limit 1""",
+            (repo, pr),
+        )
+        return cur.fetchone()
 
 
 def pending_feedback(conn, repo: str, pr: int) -> list[PendingFeedback]:

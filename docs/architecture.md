@@ -88,6 +88,10 @@ any language, at the cost of name collisions, which the model filters well.
 reviewed commit (from the compare API) stay marked as added; earlier lines are
 shown as context. The model cannot repeat itself, and an empty increment costs
 no model call. After a force-push the compare fails and a full review runs.
+Files the last posted review did not cover (`reviews.unreviewed`) are added to
+the scope in full, so a skipped file is never lost to incremental review. A
+review with model failures is not posted while retries remain, so a commit is
+only ever a baseline for what it actually reviewed.
 
 **Model choice.** `nvidia/nemotron-3-ultra-550b-a55b:free` (55B active of 550B,
 1M context): it caught all 6 planted bugs with no comments on the clean cases.
@@ -105,9 +109,10 @@ quality unmeasurable.
 |---|---|
 | Forged webhook | 401, nothing stored |
 | Duplicate webhook | unique constraint; no second job |
-| LLM 429 / 5xx / network | 2 in-call retries, then the batch is reported as not reviewed |
+| LLM 429 / 5xx / network | 2 in-call retries; then nothing is posted and the job retries (30 s, 60 s). On the last attempt the partial review is posted and its missing files are carried into the next push |
 | LLM key rejected | job failed, worker stops: one wasted request, not a queue's worth |
-| Malformed model reply | batch reported as not reviewed |
+| Malformed model reply | same as above: a retry may succeed |
+| File too large / budget used up | posted at once (a retry would skip it again), listed as not reviewed, carried into the next push |
 | GitHub 5xx before posting | job retried with backoff |
 | Inline comments rejected (422) | findings posted in the summary |
 | Worker crash | lease expires, another worker resumes |

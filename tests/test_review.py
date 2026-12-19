@@ -44,7 +44,7 @@ def test_only_reviewable_files_are_sent_and_invented_targets_dropped():
 def test_bad_reply_or_outage_reports_the_batch_as_not_reviewed(reply):
     result = review_diff(SAMPLE, ScriptedLLM({"app/users.py": reply}))
     assert result.comments == []
-    assert [s.split(":")[0] for s in result.skipped] == ["app/users.py", "src/b.py"]
+    assert result.unreviewed == ["app/users.py", "src/b.py"] and result.model_failed
 
 
 def test_auth_error_stops_the_whole_review():
@@ -103,8 +103,9 @@ def test_budget_skips_are_reported_not_silent():
     llm = ScriptedLLM({})
     result = review_diff(diff, llm, max_total_tokens=200)
     assert llm.calls == [["a.py"]]
-    assert any(s.startswith("huge.py: change too large") for s in result.skipped)
-    assert any(s.startswith("b.py: review budget used up") for s in result.skipped)
+    reasons = {s.path: (s.reason, s.transient) for s in result.skipped}
+    assert reasons["huge.py"][0].startswith("change too large") and reasons["b.py"][0].startswith("review budget")
+    assert not result.model_failed  # size and budget skips are final: retrying would not help
 
 
 def test_files_are_packed_into_batches_under_the_token_cap():

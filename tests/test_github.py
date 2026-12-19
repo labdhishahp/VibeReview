@@ -7,7 +7,7 @@ import pytest
 from vibereview.__main__ import run_action
 from vibereview.github import GitHub, GitHubError, render_summary
 from vibereview.llm import MockLLM
-from vibereview.review import Comment, ReviewResult
+from vibereview.review import Comment, ReviewResult, Skipped
 
 SAMPLE = (Path(__file__).parent / "data" / "sample.diff").read_text()
 
@@ -70,9 +70,9 @@ def test_other_github_errors_are_raised():
 def test_summary_lists_comments_and_skipped_files():
     result = ReviewResult(
         comments=[Comment(path="a.py", line=3, severity="high", category="bug", message="Off by one.")],
-        skipped=["big.py: over budget"],
+        skipped=[Skipped(path="big.py", reason="over budget", transient=False)],
     )
     body = render_summary(result)
     assert "- 🔴 **bug** (high): Off by one. `a.py:3`" in body
-    assert "big.py: over budget" in body
+    assert "`big.py`: over budget" in body
     assert "No problems found" in render_summary(ReviewResult())

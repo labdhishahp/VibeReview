@@ -36,9 +36,10 @@ def main(argv: list[str]) -> int:
         diff = (HERE / "cases" / f"{name}.diff").read_text()
         # LLMAuthError propagates: a rejected key ends the run after one request.
         result = review_diff(diff, llm, context_for=lambda files: caller_context(REPO, files))
-        unavailable = [s for s in result.skipped if "model unavailable" in s]
+        unavailable = [s for s in result.skipped if s.transient]
         if unavailable:
-            print(f"Stopped at {name}: {unavailable[0]}\nNo results written; scores from a partial run would mislead.")
+            print(f"Stopped at {name}: {unavailable[0].path}: {unavailable[0].reason}\n"
+                  "No results written; scores from a partial run would mislead.")
             return 1
         found = [e for e in expected if any(hit(c, e) for c in result.comments)]
         useful = [c for c in result.comments if any(hit(c, e) for e in expected)]
@@ -46,7 +47,7 @@ def main(argv: list[str]) -> int:
         matched, total = matched + len(useful), total + len(result.comments)
         tokens += result.prompt_tokens + result.completion_tokens
         rows.append({"case": name, "caught": len(found), "planted": len(expected),
-                     "false_alarms": len(result.comments) - len(useful), "skipped": result.skipped,
+                     "false_alarms": len(result.comments) - len(useful), "skipped": [s.model_dump() for s in result.skipped],
                      "comments": [c.model_dump() for c in result.comments]})
         print(f"{name:<22} caught {len(found)}/{len(expected)}  false alarms {len(result.comments) - len(useful)}")
     summary = {"model": llm.model, "prompt_version": PROMPT_VERSION,

@@ -22,6 +22,10 @@ from .diff import parse
 from .review import PROMPT_VERSION, review_diff
 
 log = logging.getLogger("vibereview.worker")
+
+
+class ModelUnavailable(LLMError):
+    """Some files were not reviewed because of the model; retry the whole job later."""
 TOKEN_TTL = 50 * 60  # installation tokens live 60 min; refresh early
 
 
@@ -46,16 +50,16 @@ def review_pr(job: db.Job, gh: GitHub, llm, conn) -> str | None:
     if pr["state"] != "open":
         return "pull request no longer open"
     started = time.monotonic()
-    only_lines = None
-    last = db.last_reviewed_sha(conn, job.repo, job.pr)
-    if last and last != job.head_sha:
-        try:  # review only what the new commits added
-            only_lines = {f.path: set(f.added) for f in parse(gh.compare_diff(job.repo, last, job.head_sha))}
-        except GitHubError:
-            log.info("job %s: %s not comparable (force-push?); full review", job.id, last[:7])
+    diff = gh.pr_diff(job.repo, job.pr)
+    only_lines = review_scope(job, gh, conn, diff)
     with tempfile.TemporaryDirectory() as tree:
-        result = review_diff(gh.pr_diff(job.repo, job.pr), llm, context_for=usages_from(job, gh, tree),
-                             only_lines=only_lines)
+        result = review_diff(diff, llm, context_for=usages_from(job, gh, tree), only_lines=only_lines)
+    if result.model_failed and job.attempts < db.MAX_ATTEMPTS:
+        # Post nothing and record nothing: the job retries with backoff, and this commit
+        # is not marked reviewed. On the last attempt the partial review is posted and its
+        # unreviewed files are carried into the next push's scope.
+        first = next(s for s in result.skipped if s.transient)
+        raise ModelUnavailable(f"{len(result.unreviewed)} file(s) not reviewed: {first.reason}"[:300])
     review = gh.post_review(job.repo, job.pr, job.head_sha, result)
     # From here the review is public: nothing below may raise a retryable error,
     # or a retry would post the same review twice.
@@ -67,8 +71,25 @@ def review_pr(job: db.Job, gh: GitHub, llm, conn) -> str | None:
             log.warning("job %s: posted, but comment ids unavailable (%s); feedback will skip it", job.id, e)
     db.save_review(conn, job.id, llm.model, PROMPT_VERSION, result.prompt_tokens, result.completion_tokens,
                    int((time.monotonic() - started) * 1000),
-                   [(c, ids.get((c.path, c.line))) for c in result.comments])
+                   [(c, ids.get((c.path, c.line))) for c in result.comments], result.unreviewed)
     return None
+
+
+def review_scope(job: db.Job, gh: GitHub, conn, diff: str) -> dict[str, set[int]] | None:
+    """Lines to review: those added since the last posted review, plus every changed line
+    of files that review did not cover. None means review the whole PR."""
+    last = db.last_review(conn, job.repo, job.pr)
+    if not last or last.sha == job.head_sha:
+        return None
+    try:
+        scope = {f.path: set(f.added) for f in parse(gh.compare_diff(job.repo, last.sha, job.head_sha))}
+    except GitHubError:
+        log.info("job %s: %s not comparable (force-push?); full review", job.id, last.sha[:7])
+        return None
+    for f in parse(diff):
+        if f.path in last.unreviewed:
+            scope[f.path] = set(f.added)  # never reviewed: the whole file's change, not just the new part
+    return scope
 
 
 def usages_from(job: db.Job, gh: GitHub, tree: str):
