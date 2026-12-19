@@ -17,7 +17,9 @@ from pydantic import BaseModel
 MAX_ATTEMPTS = 3
 LEASE_SECONDS = 300
 
-SCHEMA = """
+# Versioned, append-only: never edit an applied migration; add the next number.
+# Migration 1 uses IF NOT EXISTS so a database created before migrations existed adopts it cleanly.
+BASELINE = """
 create table if not exists reviews (
     id              bigserial primary key,
     kind            text not null default 'review' check (kind in ('review', 'feedback')),
@@ -65,6 +67,15 @@ create table if not exists comments (
 create index if not exists comments_review on comments (review_id);
 """
 
+MIGRATIONS: list[tuple[int, str]] = [
+    (1, BASELINE),
+    # Supabase also serves the public schema over its REST API. With RLS on and no policies,
+    # that API sees nothing; the app connects as the table owner, which RLS does not restrict.
+    (2, """alter table reviews enable row level security;
+           alter table comments enable row level security;
+           alter table schema_migrations enable row level security;"""),
+]
+
 
 class Job(BaseModel):
     id: int
@@ -83,7 +94,16 @@ def connect(url: str | None = None) -> psycopg.Connection:
 
 
 def init(conn: psycopg.Connection) -> None:
-    conn.execute(SCHEMA)
+    """Apply pending migrations once, even when web and worker start at the same moment."""
+    with conn.transaction():
+        conn.execute("select pg_advisory_xact_lock(724301)")  # serializes concurrent starters
+        conn.execute("""create table if not exists schema_migrations (
+                            version int primary key, applied_at timestamptz not null default now())""")
+        applied = {v for (v,) in conn.execute("select version from schema_migrations")}
+        for version, sql in MIGRATIONS:
+            if version not in applied:
+                conn.execute(sql)
+                conn.execute("insert into schema_migrations (version) values (%s)", (version,))
 
 
 def enqueue(conn, kind: str, installation_id: int, repo: str, pr: int, head_sha: str) -> bool:

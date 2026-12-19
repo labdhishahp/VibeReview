@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "pgserver"]  # pgserver: throwaway local Postgres for tests
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

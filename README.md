@@ -48,7 +48,7 @@ Requires Python 3.12+ and git.
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 cp .env.example .env      # fill in what you need; see the table below
-pytest                    # database tests skip unless DATABASE_URL is set
+pytest                    # database tests run on a throwaway local Postgres (pgserver), never DATABASE_URL
 ```
 
 | Variable | Needed for |

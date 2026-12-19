@@ -1,27 +1,36 @@
-"""Queue semantics against real Postgres (Supabase). Skipped without DATABASE_URL.
+"""Queue and storage semantics against real Postgres.
 
-Runs in a throwaway schema so it never touches the app's tables.
+Uses TEST_DATABASE_URL (CI's Postgres service) or a throwaway local server from
+pgserver. It never reads DATABASE_URL, so tests cannot touch a live database.
 """
 
 import os
 
+import psycopg
 import pytest
-from dotenv import load_dotenv
 
 from vibereview import db
 
-load_dotenv()
-URL = os.environ.get("DATABASE_URL")
-pytestmark = pytest.mark.skipif(not URL, reason="DATABASE_URL not set")
+pgserver = pytest.importorskip("pgserver") if not os.environ.get("TEST_DATABASE_URL") else None
 SCHEMA = "vibereview_test"
 
 
+@pytest.fixture(scope="session")
+def url(tmp_path_factory):
+    if os.environ.get("TEST_DATABASE_URL"):
+        yield os.environ["TEST_DATABASE_URL"]
+        return
+    server = pgserver.get_server(str(tmp_path_factory.mktemp("pg")), cleanup_mode="stop")
+    yield server.get_uri()
+    server.cleanup()
+
+
 @pytest.fixture
-def conns():
-    admin = db.connect(URL)
+def conns(url):
+    admin = db.connect(url)
     admin.execute(f"drop schema if exists {SCHEMA} cascade")
     admin.execute(f"create schema {SCHEMA}")
-    a, b = (db.connect(URL) for _ in range(2))
+    a, b = (db.connect(url) for _ in range(2))
     for c in (a, b):
         c.execute(f"set search_path to {SCHEMA}")
     db.init(a)
@@ -93,7 +102,8 @@ def test_metrics_feedback_and_stats_round_trip(conns):
 
 def test_unreviewed_column_is_added_to_an_existing_table(conns):
     a, _ = conns
-    a.execute("alter table reviews drop column unreviewed")  # a database created before Stage 7
+    a.execute("alter table reviews drop column unreviewed")  # created before Stage 7 and before migrations
+    a.execute("drop table schema_migrations")
     db.init(a)
     add(a)
     assert a.execute("select unreviewed from reviews").fetchone() == ([],)
@@ -105,3 +115,23 @@ def test_failed_attempts_are_not_a_baseline(conns):
     job = db.claim(a)
     db.fail(a, job, "model unavailable", retry=True)
     assert db.last_review(a, "o/r", 5) is None  # nothing posted, so the next push reviews everything
+
+
+def test_migrations_apply_once_and_adopt_a_pre_migration_database(conns):
+    a, _ = conns
+    db.init(a)  # second start: nothing to do
+    assert [v for (v,) in a.execute("select version from schema_migrations order by 1")] == [1, 2]
+    a.execute("drop table schema_migrations")  # a database created before versioned migrations
+    db.init(a)
+    assert a.execute("select count(*) from schema_migrations").fetchone() == (len(db.MIGRATIONS),)
+
+
+def test_rls_hides_tables_from_non_owner_roles(conns, url):
+    a, _ = conns
+    add(a)
+    a.execute("do $$ begin create role rls_probe nologin; exception when duplicate_object then null; end $$")
+    a.execute(f"grant usage on schema {SCHEMA} to rls_probe; grant select on reviews to rls_probe")
+    with a.transaction():
+        a.execute("set local role rls_probe")
+        assert a.execute("select count(*) from reviews").fetchone() == (0,)  # like Supabase's anon API role
+    assert a.execute("select count(*) from reviews").fetchone() == (1,)  # the app (owner) is unaffected

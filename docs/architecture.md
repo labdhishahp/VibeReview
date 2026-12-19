@@ -151,7 +151,14 @@ nothing about value; a cheap bot nobody listens to is worthless.
 
 Tests never call a model: a scripted fake and a mock stand in, and GitHub is
 faked with `httpx.MockTransport`. Queue semantics (dedupe, `SKIP LOCKED`, lease
-recovery, backoff, metrics) run against real Postgres in a throwaway schema.
+recovery, backoff, metrics, migrations, RLS) run against a throwaway local
+Postgres (pgserver) or CI's Postgres service, never the live database.
+
+Schema changes are numbered migrations in `db.MIGRATIONS`, applied once under an
+advisory lock (web and worker may start together) and recorded in
+`schema_migrations`. Row Level Security is on for every table: Supabase serves
+the public schema over its REST API, and with no policies that API sees nothing,
+while the app, as table owner, is unaffected.
 
 ## 8. What I would improve with more time
 
