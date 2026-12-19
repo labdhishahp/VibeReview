@@ -89,9 +89,13 @@ reviewed commit (from the compare API) stay marked as added; earlier lines are
 shown as context. The model cannot repeat itself, and an empty increment costs
 no model call. After a force-push the compare fails and a full review runs.
 
-**Model choice.** `z-ai/glm-5.3:free`: a reasoning model aimed at software
-engineering, JSON mode, 1M context. Reasoning effort is `low` and output capped
-at 4k tokens to keep each request cheap; everything is configurable in `.env`.
+**Model choice.** `nvidia/nemotron-3-ultra-550b-a55b:free` (55B active of 550B,
+1M context): it caught all 6 planted bugs with no comments on the clean cases.
+`z-ai/glm-5.3:free` was the first pick on coding benchmarks and JSON support, but
+its free tier was rate-limited upstream on two attempts; a free model that is not
+available reviews nothing. Nemotron has no JSON mode, so every reply is still
+validated and a malformed one is reported, not posted. Reasoning effort is `low`
+and output capped at 4k tokens; the model is one `LLM_MODEL` line in `.env`.
 `openrouter/free` was rejected because it routes to a random model, which makes
 quality unmeasurable.
 

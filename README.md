@@ -54,7 +54,7 @@ pytest                    # database tests skip unless DATABASE_URL is set
 | Variable | Needed for |
 |---|---|
 | `OPENROUTER_API_KEY` | real reviews (unset: a mock model, no network) |
-| `LLM_MODEL`, `LLM_MAX_OUTPUT_TOKENS`, `LLM_REASONING_EFFORT`, `LLM_BASE_URL` | optional; default `z-ai/glm-5.3:free`, 4000, `low`, OpenRouter |
+| `LLM_MODEL`, `LLM_MAX_OUTPUT_TOKENS`, `LLM_REASONING_EFFORT`, `LLM_BASE_URL` | optional; default `nvidia/nemotron-3-ultra-550b-a55b:free`, 4000, `low`, OpenRouter |
 | `DATABASE_URL` | App mode; Supabase **Session pooler** string |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET` | App mode |
 | `RUN_WORKER=1` | run the worker inside the web process (free hosting) |

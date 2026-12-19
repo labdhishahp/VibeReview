@@ -93,6 +93,11 @@ class MockLLM:
             "message": "Mock review: set OPENROUTER_API_KEY for real reviews."}]}))
 
 
+# Caught 6/6 planted bugs in eval/ (prompt v3). z-ai/glm-5.3:free scores higher on coding
+# benchmarks but was rate-limited upstream when tested; set LLM_MODEL to try it.
+DEFAULT_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"
+
+
 def from_env() -> OpenRouterLLM | MockLLM:
     key = os.environ.get("OPENROUTER_API_KEY", "").strip()
     if not key:
@@ -100,7 +105,7 @@ def from_env() -> OpenRouterLLM | MockLLM:
     return OpenRouterLLM(
         api_key=key,
         # "or": an Actions variable that is unset arrives as an empty string, not missing.
-        model=os.environ.get("LLM_MODEL") or "z-ai/glm-5.3:free",
+        model=os.environ.get("LLM_MODEL") or DEFAULT_MODEL,
         base_url=os.environ.get("LLM_BASE_URL") or "https://openrouter.ai/api/v1",
         max_output_tokens=int(os.environ.get("LLM_MAX_OUTPUT_TOKENS") or 4000),
         reasoning_effort=os.environ.get("LLM_REASONING_EFFORT") or "low",

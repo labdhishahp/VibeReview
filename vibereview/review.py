@@ -108,7 +108,8 @@ def parse_reply(text: str) -> list[Comment]:
     return ModelReply.model_validate(json.loads(m[0])).comments
 
 
-def review_batch(files: list[FileDiff], llm, result: ReviewResult, context: dict[str, str]) -> None:
+def review_batch(files: list[FileDiff], llm, result: ReviewResult, context: dict[str, str],
+                 flagged: set[tuple[str, int]]) -> None:
     by_path = {f.path: f for f in files}
     try:
         reply = llm.complete(SYSTEM, build_user_prompt(files, context))
@@ -126,6 +127,8 @@ def review_batch(files: list[FileDiff], llm, result: ReviewResult, context: dict
         return
     for c in comments:
         f = by_path.get(c.path)
+        if (c.path, c.line) in flagged:
+            continue  # the secret detector already commented here; a second comment is noise
         if f and c.line in f.added:  # models invent paths and line numbers; GitHub rejects them
             # Model text is posted under our name: no @mentions pinging people or teams.
             result.comments.append(c.model_copy(update={"message": re.sub(r"@(?=\w)", "@\u200b", c.message)}))
@@ -135,7 +138,7 @@ def review_diff(diff_text: str, llm, max_total_tokens: int = MAX_TOTAL_TOKENS,
                 context_for=None, only_lines: dict[str, set[int]] | None = None) -> ReviewResult:
     """context_for(files) -> {path: usages}; only_lines: review just these lines (re-review after a push)."""
     result = ReviewResult()
-    candidates = []
+    candidates, flagged = [], set()
     for f in parse(diff_text):
         if only_lines is not None:
             keep_only(f, only_lines.get(f.path, set()))
@@ -144,6 +147,7 @@ def review_diff(diff_text: str, llm, max_total_tokens: int = MAX_TOTAL_TOKENS,
         if any(fnmatch(f.path, p) for p in IGNORED):
             continue  # silently: nobody expects a review of package-lock.json
         for line in find_secrets(f):
+            flagged.add((f.path, line))
             result.comments.append(Comment(
                 path=f.path, line=line, severity="high", category="security",
                 message="This looks like a hardcoded credential. Move it to an environment variable or "
@@ -160,11 +164,11 @@ def review_diff(diff_text: str, llm, max_total_tokens: int = MAX_TOTAL_TOKENS,
             result.skipped.append(f"{f.path}: review budget used up by riskier files")
             continue
         if batch and batch_cost + cost > MAX_BATCH_TOKENS:
-            review_batch(batch, llm, result, context)
+            review_batch(batch, llm, result, context, flagged)
             batch, batch_cost = [], 0
         batch.append(f)
         batch_cost += cost
         spent += cost
     if batch:
-        review_batch(batch, llm, result, context)
+        review_batch(batch, llm, result, context, flagged)
     return result

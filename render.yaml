@@ -14,7 +14,7 @@ services:
       - key: RUN_WORKER
         value: "1"
       - key: LLM_MODEL
-        value: z-ai/glm-5.3:free
+        value: nvidia/nemotron-3-ultra-550b-a55b:free
       # Secrets: set in the Render dashboard, never in this file.
       - key: DATABASE_URL          # Supabase *Session pooler* string (IPv4)
         sync: false
