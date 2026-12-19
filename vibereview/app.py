@@ -40,10 +40,14 @@ async def lifespan(app: FastAPI):
         from . import llm as llm_mod
         from . import worker
 
+        app.state.stop = threading.Event()
         app.state.worker = threading.Thread(target=worker.run_forever, args=(llm_mod.from_env(),),
-                                            daemon=True, name="worker")
+                                            kwargs={"stop": app.state.stop}, daemon=True, name="worker")
         app.state.worker.start()
     yield
+    if getattr(app.state, "stop", None):  # uvicorn got SIGTERM: let the worker finish its job
+        app.state.stop.set()
+        app.state.worker.join(timeout=25)
 
 
 app = FastAPI(title="VibeReview", lifespan=lifespan)

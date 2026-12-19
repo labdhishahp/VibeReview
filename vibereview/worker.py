@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import logging
 import os
+import signal
 import subprocess
 import tempfile
+import threading
 import time
 
 import httpx
@@ -214,25 +216,38 @@ def run_once(conn, github_for, llm) -> bool:
     return True
 
 
-def run_forever(llm, poll_seconds: float = 5.0) -> None:
-    """Process jobs until the LLM key is rejected. A lost database connection is
-    reopened with backoff instead of ending the worker."""
+def stop_on_signals(stop: threading.Event) -> None:
+    """SIGTERM (a redeploy) or Ctrl-C: finish the current job, then exit. A job cut short
+    by SIGKILL is not lost: its lease expires and the next worker resumes it, and the
+    posted-review guards stop it from being posted twice."""
+    def handler(signum, frame):
+        log.info("%s received: finishing the current job, then stopping", signal.Signals(signum).name)
+        stop.set()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, handler)
+
+
+def run_forever(llm, poll_seconds: float = 5.0, stop: threading.Event | None = None) -> None:
+    """Process jobs until `stop` is set or the LLM key is rejected. A lost database
+    connection is reopened with backoff instead of ending the worker."""
+    stop = stop or threading.Event()
     tokens = TokenCache(os.environ["GITHUB_APP_ID"], env.private_key())
     log.info("worker started (model: %s)", llm.model)
     backoff = 1.0
-    while True:
+    while not stop.is_set():
         try:
             with db.connect() as conn:
                 db.init(conn)
                 backoff = 1.0
-                while True:
+                while not stop.is_set():
                     beat()
                     if not run_once(conn, tokens.github, llm):
-                        time.sleep(poll_seconds)
+                        stop.wait(poll_seconds)
         except LLMAuthError:
             log.critical("LLM key rejected: worker stopped. Fix OPENROUTER_API_KEY and restart.")
             raise
         except psycopg.Error as e:
             log.error("database connection lost (%s); reconnecting in %.0fs", type(e).__name__, backoff)
-            time.sleep(backoff)
+            stop.wait(backoff)
             backoff = min(backoff * 2, 60)
+    log.info("worker stopped")

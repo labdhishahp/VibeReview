@@ -4,25 +4,11 @@ Uses TEST_DATABASE_URL (CI's Postgres service) or a throwaway local server from
 pgserver. It never reads DATABASE_URL, so tests cannot touch a live database.
 """
 
-import os
-
-import psycopg
 import pytest
 
 from vibereview import db
 
-pgserver = pytest.importorskip("pgserver") if not os.environ.get("TEST_DATABASE_URL") else None
-SCHEMA = "vibereview_test"
-
-
-@pytest.fixture(scope="session")
-def url(tmp_path_factory):
-    if os.environ.get("TEST_DATABASE_URL"):
-        yield os.environ["TEST_DATABASE_URL"]
-        return
-    server = pgserver.get_server(str(tmp_path_factory.mktemp("pg")), cleanup_mode="stop")
-    yield server.get_uri()
-    server.cleanup()
+SCHEMA = "vibereview_test"  # the `url` fixture lives in conftest.py
 
 
 @pytest.fixture

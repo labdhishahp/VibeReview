@@ -389,9 +389,15 @@ def test_worker_reconnects_after_losing_the_database(monkeypatch):
     monkeypatch.setattr(db, "connect", connect)
     monkeypatch.setattr(db, "init", lambda conn: None)
     monkeypatch.setattr(worker, "run_once", run_once)
-    monkeypatch.setattr(worker.time, "sleep", sleeps.append)
+    import threading
+
+    class RecordingStop(threading.Event):
+        def wait(self, timeout=None):
+            sleeps.append(timeout)
+            return False
+
     with pytest.raises(Stop):
-        worker.run_forever(MockLLM())
+        worker.run_forever(MockLLM(), stop=RecordingStop())
     assert len(connects) == 2 and sleeps == [1.0]
 
 

@@ -54,7 +54,9 @@ def main(argv: list[str]) -> int:
         print(f"{argv[1]} configuration {'INVALID' if errors else 'OK'}")
         return 1 if errors else 0
     if argv == ["worker"]:
-        from .worker import run_forever  # imported here: the CLI and Action never need psycopg
+        import threading
+
+        from .worker import run_forever, stop_on_signals  # imported here: the CLI and Action never need psycopg
 
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
         try:
@@ -63,11 +65,14 @@ def main(argv: list[str]) -> int:
         except RuntimeError as e:
             print(e)
             return 2
+        stop = threading.Event()
+        stop_on_signals(stop)
         try:
-            run_forever(llm)
+            run_forever(llm, stop=stop)
         except llm_mod.LLMAuthError as e:
             print(f"Stopping: {e}. Fix OPENROUTER_API_KEY, then restart the worker.")
             return 1
+        return 0  # clean shutdown after SIGTERM
     print(__doc__)
     return 2
 
