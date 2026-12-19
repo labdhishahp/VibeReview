@@ -76,3 +76,26 @@ def test_summary_lists_comments_and_skipped_files():
     assert "- 🔴 **bug** (high): Off by one. `a.py:3`" in body
     assert "`big.py`: over budget" in body
     assert "No problems found" in render_summary(ReviewResult())
+
+
+
+def test_action_mode_greps_the_checked_out_workspace(tmp_path):
+    from vibereview.llm import Completion
+
+    (tmp_path / "api.py").write_text("from app.users import create_user\ncreate_user(n, e)\n")
+    diff = ("diff --git a/app/users.py b/app/users.py\n--- a/app/users.py\n+++ b/app/users.py\n"
+            "@@ -1 +1 @@\n-def create_user(name, email):\n+def create_user(name):\n")
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"pull_request": {"number": 7, "head": {"sha": "abc"}}}))
+    prompts = []
+
+    class Rec:
+        model = "rec"
+
+        def complete(self, system, user, retries=None):
+            prompts.append(user)
+            return Completion('{"comments": []}')
+
+    run_action({"GITHUB_EVENT_PATH": str(event), "GITHUB_REPOSITORY": "o/r", "GITHUB_WORKSPACE": str(tmp_path)},
+               Rec(), gh_for(FakeGitHubAPI(diff=diff)))
+    assert "Usages elsewhere:" in prompts[0] and "api.py:2:create_user(n, e)" in prompts[0]

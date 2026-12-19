@@ -12,6 +12,15 @@ import re
 from dataclasses import dataclass, field
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$")
+HEADER_B = re.compile(r' ("?)b/(.*)\1$')  # "diff --git a/x b/x", or quoted: "a/x" "b/x"
+
+
+def unquote(path: str) -> str:
+    """git quotes paths with non-ASCII or special characters as C strings: "caf\\303\\251.py"."""
+    if len(path) >= 2 and path[0] == path[-1] == '"':
+        raw = path[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape")
+        return raw.encode("latin-1").decode("utf-8", "replace")
+    return path
 
 
 @dataclass
@@ -32,13 +41,14 @@ def parse(diff_text: str) -> list[FileDiff]:
     for line in diff_text.splitlines():
         if line.startswith("diff --git "):
             # Fallback path from the header; "+++ b/..." overrides it when present.
-            current = FileDiff(path=line.split(" b/", 1)[-1])
+            m = HEADER_B.search(line)
+            current = FileDiff(path=unquote(f'"{m[2]}"') if m and m[1] else (m[2] if m else line))
             files.append(current)
         elif current is None:
             continue
         elif line.startswith("+++ ") and not current.numbered:
             # Guarded: inside a hunk, "+++ x" is an added line whose text is "++ x".
-            target = line[4:]
+            target = unquote(line[4:])
             if target == "/dev/null":
                 current.deleted = True
             else:

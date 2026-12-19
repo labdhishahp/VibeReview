@@ -28,3 +28,14 @@ def test_deleted_binary_and_renamed_files():
     assert files["old.py"].deleted and not files["old.py"].added
     assert files["logo.png"].binary
     assert files["src/b.py"].added == {1: 'print("b")'}  # renamed: new path, no-newline marker ignored
+
+
+
+def test_quoted_non_ascii_and_spaced_paths():
+    diff = (
+        'diff --git "a/docs/caf\\303\\251.py" "b/docs/caf\\303\\251.py"\n'
+        '--- "a/docs/caf\\303\\251.py"\n+++ "b/docs/caf\\303\\251.py"\n@@ -0,0 +1 @@\n+x = 1\n'
+        "diff --git a/my file.py b/my file.py\n--- a/my file.py\n+++ b/my file.py\n@@ -0,0 +1 @@\n+y = 2\n"
+        'diff --git "a/img\\303\\251.png" "b/img\\303\\251.png"\nBinary files differ\n'
+    )
+    assert [f.path for f in parse(diff)] == ["docs/café.py", "my file.py", "imgé.png"]
