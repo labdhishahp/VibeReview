@@ -4,3 +4,7 @@ __pycache__/
 .env
 .pytest_cache/
 eval/results/mock__*
+# secrets: only the example env file is tracked
+.env.*
+!.env.example
+*.pem

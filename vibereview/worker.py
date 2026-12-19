@@ -15,7 +15,7 @@ import time
 import httpx
 import psycopg
 
-from . import db
+from . import db, env
 from .github import GitHub, GitHubError, installation_token, render_comment
 from .llm import LLMAuthError, LLMError
 from .context import caller_context, checkout
@@ -43,7 +43,6 @@ def daily_budget() -> int:
 
 
 TOKEN_TTL = 50 * 60  # installation tokens live 60 min; refresh early
-REQUIRED_ENV = ("DATABASE_URL", "GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY")
 last_beat = 0.0  # monotonic time the loop last made progress; /health reads it
 
 
@@ -218,8 +217,7 @@ def run_once(conn, github_for, llm) -> bool:
 def run_forever(llm, poll_seconds: float = 5.0) -> None:
     """Process jobs until the LLM key is rejected. A lost database connection is
     reopened with backoff instead of ending the worker."""
-    key = os.environ["GITHUB_APP_PRIVATE_KEY"].replace("\\n", "\n")  # .env files store the PEM on one line
-    tokens = TokenCache(os.environ["GITHUB_APP_ID"], key)
+    tokens = TokenCache(os.environ["GITHUB_APP_ID"], env.private_key())
     log.info("worker started (model: %s)", llm.model)
     backoff = 1.0
     while True:

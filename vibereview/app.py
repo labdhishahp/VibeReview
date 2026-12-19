@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import html
 import json
+import logging
 import os
 import threading
 import time
@@ -21,13 +22,16 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import db
+from . import db, env
 
 load_dotenv()
+log = logging.getLogger("vibereview.app")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    for warning in env.require("web"):  # fail the deploy loudly on bad configuration
+        log.warning(warning)
     # Idempotent: web and worker can start in any order on a fresh database.
     with db.connect() as conn:
         db.init(conn)
@@ -36,9 +40,6 @@ async def lifespan(app: FastAPI):
         from . import llm as llm_mod
         from . import worker
 
-        missing = [k for k in worker.REQUIRED_ENV if not os.environ.get(k)]
-        if missing:  # fail the deploy loudly instead of starting a thread that dies at once
-            raise RuntimeError(f"RUN_WORKER=1 but missing: {', '.join(missing)}")
         app.state.worker = threading.Thread(target=worker.run_forever, args=(llm_mod.from_env(),),
                                             daemon=True, name="worker")
         app.state.worker.start()
