@@ -3,18 +3,23 @@ name = "vibereview"
 version = "0.1.0"
 description = "AI pull request reviewer: line-level comments, measured usefulness"
 requires-python = ">=3.12"
+# Direct dependencies pinned to the versions the tests ran on; bump deliberately, rerun tests.
 dependencies = [
-    "fastapi",
-    "httpx",
-    "psycopg[binary]",
-    "pydantic>=2",
-    "pyjwt[crypto]",
-    "python-dotenv",
-    "uvicorn",
+    "fastapi==0.168.3",
+    "httpx==0.29.0",
+    "psycopg[binary]==3.3.10",
+    "pydantic==2.14.4",
+    "pyjwt[crypto]==2.15.1",
+    "python-dotenv==1.2.4",
+    "uvicorn==0.58.0",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "pgserver"]  # pgserver: throwaway local Postgres for tests
+# pgserver: throwaway local Postgres for tests (CI uses a Postgres service instead)
+dev = ["pytest==9.2.0", "pgserver==0.1.4"]
+
+[tool.setuptools]
+packages = ["vibereview"]  # eval/ and tests/ are not part of the installed package
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

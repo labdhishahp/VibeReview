@@ -63,6 +63,10 @@ pytest                    # database tests run on a throwaway local Postgres (pg
 
 Any OpenAI-compatible endpoint works: set `LLM_BASE_URL` and `LLM_MODEL`.
 
+CI (`.github/workflows/ci.yml`) runs the tests against a Postgres service and the
+eval harness with the mock model on every push; it needs no secrets. Direct
+dependencies are pinned in `pyproject.toml`; bump them deliberately and rerun.
+
 ## Usage
 
 ```bash
