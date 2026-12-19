@@ -76,11 +76,13 @@ def job(**kw):
 
 
 def fake_github(head_sha="abc", state="open", review_status=200, comments_status=200, compare=None, reactions=None,
-                diff=SAMPLE):
+                diff=SAMPLE, existing_reviews=()):
     posted = []
 
     def handler(req):
         path = req.url.path
+        if path.endswith("/reviews") and req.method == "GET":
+            return httpx.Response(200, json=list(existing_reviews))
         if path.endswith("/reviews"):
             posted.append(json.loads(req.content))
             return httpx.Response(review_status, json={"id": 77})
@@ -103,13 +105,14 @@ class FakeQueue:
     def __init__(self, jobs, pending=(), last_sha=None, unreviewed=()):
         self.jobs, self.outcomes, self.saved, self.pending = list(jobs), [], [], list(pending)
         self.last = db.LastReview(sha=last_sha, unreviewed=list(unreviewed)) if last_sha else None
-        self.checkouts = []
+        self.checkouts, self.marked = [], []
 
     def install(self, monkeypatch):
         monkeypatch.setattr(db, "last_review", lambda conn, repo, pr: self.last)
         monkeypatch.setattr(worker, "checkout", lambda repo, sha, token, dest: self.checkouts.append(sha))
         monkeypatch.setattr(db, "claim", lambda conn: self.jobs.pop(0) if self.jobs else None)
         monkeypatch.setattr(db, "save_review", lambda conn, *a: self.saved.append(a))
+        monkeypatch.setattr(db, "mark_posted", lambda conn, jid, rid: self.marked.append(rid))
         monkeypatch.setattr(db, "pending_feedback", lambda conn, repo, pr: self.pending)
         monkeypatch.setattr(db, "save_feedback", lambda conn, rows: self.saved.append(rows))
         monkeypatch.setattr(db, "finish", lambda conn, jid, note=None: self.outcomes.append(("done", note)))
@@ -316,3 +319,106 @@ def test_next_push_reviews_files_the_last_review_missed(monkeypatch):
     assert "File: src/b.py" in prompt and 'L1 + print("b")' in prompt  # carried over in full
     assert "L11 + " not in prompt  # users.py line 11 was reviewed last time: context only
     assert q.saved[0][-1] == []  # now everything is covered
+
+
+
+# --- duplicate reviews, leases, worker liveness ---------------------------------
+
+def test_review_is_recorded_as_posted_before_anything_else(monkeypatch):
+    q = FakeQueue([job()]); q.install(monkeypatch)
+    worker.run_once(None, lambda inst: fake_github(comments_status=502), MockLLM())
+    assert q.marked == [77]
+
+
+def test_job_already_posted_before_a_crash_is_not_posted_again(monkeypatch):
+    q = FakeQueue([job(attempts=2, github_review_id=77)]); q.install(monkeypatch)
+    gh = fake_github()
+    worker.run_once(None, lambda inst: gh, Scripted(AssertionError("no model call")))
+    assert gh.posted == [] and q.outcomes == [("done", "already posted before a worker restart")]
+
+
+def test_retry_adopts_a_review_posted_but_not_recorded(monkeypatch):
+    # Crash between the POST and mark_posted: GitHub has our review, the database does not.
+    ours = {"id": 55, "commit_id": "abc", "body": "### VibeReview\nFound 1"}
+    other = {"id": 56, "commit_id": "abc", "body": "LGTM"}
+    q = FakeQueue([job(attempts=2)]); q.install(monkeypatch)
+    gh = fake_github(existing_reviews=[other, ours])
+    worker.run_once(None, lambda inst: gh, Scripted(AssertionError("no model call")))
+    assert gh.posted == [] and q.marked == [55]
+
+
+def test_lost_lease_stops_before_posting_and_leaves_the_row_alone(monkeypatch):
+    q = FakeQueue([job()]); q.install(monkeypatch)
+    renewals = []
+    monkeypatch.setattr(db, "renew_lease", lambda conn, j: renewals.append(j.id) or len(renewals) < 2)
+    gh = fake_github(diff=TWO_BATCHES)
+    worker.run_once(object(), lambda inst: gh, Scripted(A_COMMENT, '{"comments": []}'))
+    assert renewals == [1, 1] and gh.posted == []  # renewed per batch; the second renewal failed
+    assert q.outcomes == []  # another worker owns the job now
+
+
+def test_worker_reconnects_after_losing_the_database(monkeypatch):
+    import psycopg
+
+    monkeypatch.setenv("GITHUB_APP_ID", "1")
+    monkeypatch.setenv("GITHUB_APP_PRIVATE_KEY", "k")
+    sleeps, connects = [], []
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def connect():
+        connects.append(1)
+        if len(connects) == 1:
+            raise psycopg.OperationalError("server closed the connection")
+        return Conn()
+
+    class Stop(Exception):
+        pass
+
+    def run_once(conn, github_for, llm):
+        raise Stop  # leave the infinite loop once a connection is working
+
+    monkeypatch.setattr(db, "connect", connect)
+    monkeypatch.setattr(db, "init", lambda conn: None)
+    monkeypatch.setattr(worker, "run_once", run_once)
+    monkeypatch.setattr(worker.time, "sleep", sleeps.append)
+    with pytest.raises(Stop):
+        worker.run_forever(MockLLM())
+    assert len(connects) == 2 and sleeps == [1.0]
+
+
+def test_health_reports_a_dead_or_stalled_worker(client, monkeypatch):
+    import threading
+    import time as time_mod
+
+    assert client.get("/health").json() == {"ok": True}  # web-only mode
+    dead = threading.Thread(target=lambda: None); dead.start(); dead.join()
+    app_mod.app.state.worker = dead
+    try:
+        r = client.get("/health")
+        assert r.status_code == 503 and r.json()["worker"] == "dead"
+        alive = threading.Event()
+        t = threading.Thread(target=alive.wait, daemon=True); t.start()
+        app_mod.app.state.worker = t
+        monkeypatch.setattr(worker, "last_beat", time_mod.monotonic())
+        assert client.get("/health").json() == {"ok": True, "worker": "running"}
+        monkeypatch.setattr(worker, "last_beat", time_mod.monotonic() - 10_000)
+        assert client.get("/health").json()["worker"] == "stalled"
+        alive.set()
+    finally:
+        del app_mod.app.state.worker
+
+
+def test_run_worker_without_app_credentials_fails_startup(monkeypatch):
+    monkeypatch.setenv("RUN_WORKER", "1")
+    monkeypatch.delenv("GITHUB_APP_ID", raising=False)
+    monkeypatch.setattr(db, "connect", lambda: __import__("contextlib").nullcontext())
+    monkeypatch.setattr(db, "init", lambda conn: None)
+    with pytest.raises(RuntimeError, match="GITHUB_APP_ID"):
+        with TestClient(app_mod.app):
+            pass

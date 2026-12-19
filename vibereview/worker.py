@@ -13,6 +13,7 @@ import tempfile
 import time
 
 import httpx
+import psycopg
 
 from . import db
 from .github import GitHub, GitHubError, installation_token
@@ -26,19 +27,39 @@ log = logging.getLogger("vibereview.worker")
 
 class ModelUnavailable(LLMError):
     """Some files were not reviewed because of the model; retry the whole job later."""
+
+
+class LeaseLost(Exception):
+    """Another worker reclaimed this job; stop without touching it."""
+
+
 TOKEN_TTL = 50 * 60  # installation tokens live 60 min; refresh early
+REQUIRED_ENV = ("DATABASE_URL", "GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY")
+last_beat = 0.0  # monotonic time the loop last made progress; /health reads it
+
+
+def beat() -> None:
+    global last_beat
+    last_beat = time.monotonic()
 
 
 class TokenCache:
     def __init__(self, app_id: str, private_key: str):
         self.app_id, self.private_key, self.tokens = app_id, private_key, {}
+        self.client = httpx.Client(timeout=30)  # one pooled client for the worker's lifetime
 
     def github(self, installation_id: int) -> GitHub:
         token, expires = self.tokens.get(installation_id, ("", 0.0))
         if time.monotonic() > expires:
-            token = installation_token(self.app_id, self.private_key, installation_id)
+            token = installation_token(self.app_id, self.private_key, installation_id, self.client)
             self.tokens[installation_id] = (token, time.monotonic() + TOKEN_TTL)
-        return GitHub(token)
+        return GitHub(token, self.client)
+
+
+def keep_lease(conn, job: db.Job) -> None:
+    beat()
+    if conn is not None and not db.renew_lease(conn, job):
+        raise LeaseLost(f"job {job.id} was reclaimed by another worker")
 
 
 def review_pr(job: db.Job, gh: GitHub, llm, conn) -> str | None:
@@ -49,20 +70,29 @@ def review_pr(job: db.Job, gh: GitHub, llm, conn) -> str | None:
         return "superseded by a newer commit"
     if pr["state"] != "open":
         return "pull request no longer open"
+    if job.github_review_id:
+        return "already posted before a worker restart"
+    if job.attempts > 1 and (existing := gh.find_review(job.repo, job.pr, job.head_sha)):
+        # A crash between posting and recording it: adopt the review instead of posting again.
+        db.mark_posted(conn, job.id, existing)
+        return "already posted; recovered after a crash"
     started = time.monotonic()
     diff = gh.pr_diff(job.repo, job.pr)
     only_lines = review_scope(job, gh, conn, diff)
     with tempfile.TemporaryDirectory() as tree:
-        result = review_diff(diff, llm, context_for=usages_from(job, gh, tree), only_lines=only_lines)
+        result = review_diff(diff, llm, context_for=usages_from(job, gh, tree), only_lines=only_lines,
+                             before_batch=lambda: keep_lease(conn, job))
     if result.model_failed and job.attempts < db.MAX_ATTEMPTS:
         # Post nothing and record nothing: the job retries with backoff, and this commit
         # is not marked reviewed. On the last attempt the partial review is posted and its
         # unreviewed files are carried into the next push's scope.
         first = next(s for s in result.skipped if s.transient)
         raise ModelUnavailable(f"{len(result.unreviewed)} file(s) not reviewed: {first.reason}"[:300])
+    keep_lease(conn, job)  # fencing: never post for a job another worker now owns
     review = gh.post_review(job.repo, job.pr, job.head_sha, result)
-    # From here the review is public: nothing below may raise a retryable error,
-    # or a retry would post the same review twice.
+    # From here the review is public: record that first, and let nothing below raise a
+    # retryable error, or a retry would post the same review twice.
+    db.mark_posted(conn, job.id, review["id"])
     ids = {}
     if review["inline"]:
         try:
@@ -137,6 +167,8 @@ def run_once(conn, github_for, llm) -> bool:
     try:
         gh = github_for(job.installation_id)
         note = review_pr(job, gh, llm, conn) if job.kind == "review" else collect_feedback(job, gh, conn)
+    except LeaseLost as e:
+        log.warning("%s; leaving it to that worker", e)  # its row is not ours to update
     except LLMAuthError as e:
         db.fail(conn, job, str(e), retry=False)
         raise  # a rejected key fails every job: stop the worker instead of burning the queue
@@ -152,16 +184,25 @@ def run_once(conn, github_for, llm) -> bool:
 
 
 def run_forever(llm, poll_seconds: float = 5.0) -> None:
+    """Process jobs until the LLM key is rejected. A lost database connection is
+    reopened with backoff instead of ending the worker."""
     key = os.environ["GITHUB_APP_PRIVATE_KEY"].replace("\\n", "\n")  # .env files store the PEM on one line
     tokens = TokenCache(os.environ["GITHUB_APP_ID"], key)
-    with db.connect() as conn:
-        db.init(conn)
-        log.info("worker started (model: %s)", llm.model)
-        while True:
-            try:
-                busy = run_once(conn, tokens.github, llm)
-            except LLMAuthError:
-                log.critical("LLM key rejected: worker stopped. Fix OPENROUTER_API_KEY and restart.")
-                raise
-            if not busy:
-                time.sleep(poll_seconds)
+    log.info("worker started (model: %s)", llm.model)
+    backoff = 1.0
+    while True:
+        try:
+            with db.connect() as conn:
+                db.init(conn)
+                backoff = 1.0
+                while True:
+                    beat()
+                    if not run_once(conn, tokens.github, llm):
+                        time.sleep(poll_seconds)
+        except LLMAuthError:
+            log.critical("LLM key rejected: worker stopped. Fix OPENROUTER_API_KEY and restart.")
+            raise
+        except psycopg.Error as e:
+            log.error("database connection lost (%s); reconnecting in %.0fs", type(e).__name__, backoff)
+            time.sleep(backoff)
+            backoff = min(backoff * 2, 60)

@@ -64,9 +64,17 @@ worker take over a job whose worker died. Retries back off 30 s, 60 s and stop
 after 3 attempts. Trade-off: far lower throughput than a broker, which is
 irrelevant at a few reviews per minute, against one fewer service to run.
 
-**At most one posted review per commit.** Retrying is only safe before the
-review is posted. After posting, later failures (fetching comment ids, saving
-metrics) are logged, never retried, because a retry would post a duplicate.
+**One posted review per commit.** Four guards, each for a different failure:
+1. The lease is renewed before every model batch and before posting, with the
+   job's attempt number as a fencing token: a worker whose job was reclaimed
+   finds out (`renew_lease` returns false) and stops without posting.
+2. The GitHub review id is stored (`github_review_id`) immediately after the
+   POST; a job reclaimed after a crash sees it and does not post again.
+3. A crash between the POST and that write is covered on retry: the worker looks
+   for its own review (`### VibeReview` on the same commit) and adopts it.
+4. After posting, later failures (comment ids, metrics) are logged, never retried.
+The remaining window is a crash between GitHub accepting the POST and the
+response arriving, which guard 3 also catches on the next attempt.
 
 **Line-number honesty.** The model sees `L<n> + code`. Comments are validated
 against the parsed diff; invented paths or lines are dropped, because GitHub
@@ -115,7 +123,10 @@ quality unmeasurable.
 | File too large / budget used up | posted at once (a retry would skip it again), listed as not reviewed, carried into the next push |
 | GitHub 5xx before posting | job retried with backoff |
 | Inline comments rejected (422) | findings posted in the summary |
-| Worker crash | lease expires, another worker resumes |
+| Worker crash | lease expires, another worker resumes; a posted review is adopted, not reposted |
+| Database connection lost | worker reconnects with backoff (1 s .. 60 s) instead of exiting |
+| Worker thread dead or stalled (`RUN_WORKER=1`) | `/health` returns 503 so the host restarts the service |
+| `RUN_WORKER=1` without app credentials | startup fails, so the deploy fails visibly |
 | Newer commit pushed | old job ends as "superseded" without a model call |
 | Checkout fails | review continues without usages |
 | Bug in our code | job marked failed, never retried |

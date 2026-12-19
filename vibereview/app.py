@@ -13,11 +13,12 @@ import html
 import json
 import os
 import threading
+import time
 from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from . import db
@@ -33,9 +34,14 @@ async def lifespan(app: FastAPI):
     if os.environ.get("RUN_WORKER") == "1":
         # Free hosting has no background-worker service: run the worker beside the web app.
         from . import llm as llm_mod
-        from .worker import run_forever
+        from . import worker
 
-        threading.Thread(target=run_forever, args=(llm_mod.from_env(),), daemon=True, name="worker").start()
+        missing = [k for k in worker.REQUIRED_ENV if not os.environ.get(k)]
+        if missing:  # fail the deploy loudly instead of starting a thread that dies at once
+            raise RuntimeError(f"RUN_WORKER=1 but missing: {', '.join(missing)}")
+        app.state.worker = threading.Thread(target=worker.run_forever, args=(llm_mod.from_env(),),
+                                            daemon=True, name="worker")
+        app.state.worker.start()
     yield
 
 
@@ -57,9 +63,21 @@ def enqueue_job(kind: str, payload: dict) -> bool:
                           pr["number"], pr["head"]["sha"])
 
 
+WORKER_STALL_SECONDS = 900  # longer than any single step, which all call worker.beat()
+
+
 @app.get("/health")
-def health() -> dict:
-    return {"ok": True}
+def health(request: Request):
+    thread = getattr(request.app.state, "worker", None)
+    if thread is None:
+        return {"ok": True}
+    from . import worker
+
+    stalled = time.monotonic() - worker.last_beat > WORKER_STALL_SECONDS
+    if not thread.is_alive() or stalled:
+        # 503 makes the host restart the service instead of queueing reviews nobody processes.
+        return JSONResponse({"ok": False, "worker": "dead" if not thread.is_alive() else "stalled"}, 503)
+    return {"ok": True, "worker": "running"}
 
 
 @app.post("/webhook", status_code=202)

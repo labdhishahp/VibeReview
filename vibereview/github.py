@@ -11,6 +11,7 @@ from .review import Comment, ReviewResult
 
 API = "https://api.github.com"
 SEVERITY_ICON = {"high": "🔴", "medium": "🟠", "low": "🟡"}
+SUMMARY_TITLE = "### VibeReview"
 
 
 class GitHubError(Exception):
@@ -53,6 +54,12 @@ class GitHub:
         return self._request("GET", f"/repos/{repo}/pulls/comments/{comment_id}/reactions",
                              params={"per_page": 100}).json()
 
+    def find_review(self, repo: str, number: int, commit_id: str) -> int | None:
+        """Our review already on this commit, if any: the guard against posting twice."""
+        reviews = self._request("GET", f"/repos/{repo}/pulls/{number}/reviews", params={"per_page": 100}).json()
+        return next((r["id"] for r in reviews
+                     if r.get("commit_id") == commit_id and (r.get("body") or "").startswith(SUMMARY_TITLE)), None)
+
     def post_review(self, repo: str, number: int, commit_id: str, result: ReviewResult) -> dict:
         """One review holding every inline comment: one notification, all-or-nothing.
 
@@ -89,7 +96,7 @@ def render_comment(c: Comment) -> str:
 
 
 def render_summary(result: ReviewResult, inline: bool = False) -> str:
-    lines = ["### VibeReview"]
+    lines = [SUMMARY_TITLE]
     if not result.comments:
         lines.append("No problems found in the changed lines.")
     elif inline:

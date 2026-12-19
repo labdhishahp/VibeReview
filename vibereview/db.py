@@ -15,7 +15,9 @@ from psycopg.rows import class_row
 from pydantic import BaseModel
 
 MAX_ATTEMPTS = 3
-LEASE_SECONDS = 300
+# Renewed before every model batch and before posting, so it only has to outlast one
+# step: a checkout (<= 120 s) or one batch (90 s timeout x 3 tries).
+LEASE_SECONDS = 600
 
 # Versioned, append-only: never edit an applied migration; add the next number.
 # Migration 1 uses IF NOT EXISTS so a database created before migrations existed adopts it cleanly.
@@ -74,6 +76,8 @@ MIGRATIONS: list[tuple[int, str]] = [
     (2, """alter table reviews enable row level security;
            alter table comments enable row level security;
            alter table schema_migrations enable row level security;"""),
+    # Set the moment a review is posted: a job reclaimed after a crash must not post again.
+    (3, "alter table reviews add column if not exists github_review_id bigint;"),
 ]
 
 
@@ -84,8 +88,9 @@ class Job(BaseModel):
     repo: str
     pr: int
     head_sha: str
-    attempts: int
+    attempts: int  # also the fencing token: a reclaimed job has a higher number
     created_at: datetime
+    github_review_id: int | None = None
 
 
 def connect(url: str | None = None) -> psycopg.Connection:
@@ -135,7 +140,7 @@ def claim(conn) -> Job | None:
                    order by available_at
                    for update skip locked
                    limit 1)
-               returning id, kind, installation_id, repo, pr, head_sha, attempts, created_at""",
+               returning id, kind, installation_id, repo, pr, head_sha, attempts, created_at, github_review_id""",
             (LEASE_SECONDS, MAX_ATTEMPTS),
         )
         return cur.fetchone()
@@ -152,6 +157,20 @@ class PendingFeedback(BaseModel):
     path: str
     line: int
     review_sha: str
+
+
+def renew_lease(conn, job: Job) -> bool:
+    """Extend our lease; False if another worker reclaimed the job (it bumped attempts)."""
+    cur = conn.execute(
+        """update reviews set lease_until = now() + make_interval(secs => %s)
+           where id = %s and status = 'running' and attempts = %s""",
+        (LEASE_SECONDS, job.id, job.attempts),
+    )
+    return cur.rowcount == 1
+
+
+def mark_posted(conn, job_id: int, github_review_id: int) -> None:
+    conn.execute("update reviews set github_review_id = %s where id = %s", (github_review_id, job_id))
 
 
 def finish(conn, job_id: int, detail: str | None = None) -> None:

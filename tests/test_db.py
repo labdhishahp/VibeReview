@@ -120,7 +120,7 @@ def test_failed_attempts_are_not_a_baseline(conns):
 def test_migrations_apply_once_and_adopt_a_pre_migration_database(conns):
     a, _ = conns
     db.init(a)  # second start: nothing to do
-    assert [v for (v,) in a.execute("select version from schema_migrations order by 1")] == [1, 2]
+    assert [v for (v,) in a.execute("select version from schema_migrations order by 1")] == [1, 2, 3]
     a.execute("drop table schema_migrations")  # a database created before versioned migrations
     db.init(a)
     assert a.execute("select count(*) from schema_migrations").fetchone() == (len(db.MIGRATIONS),)
@@ -135,3 +135,17 @@ def test_rls_hides_tables_from_non_owner_roles(conns, url):
         a.execute("set local role rls_probe")
         assert a.execute("select count(*) from reviews").fetchone() == (0,)  # like Supabase's anon API role
     assert a.execute("select count(*) from reviews").fetchone() == (1,)  # the app (owner) is unaffected
+
+
+def test_lease_renewal_is_fenced_by_attempt_number(conns):
+    a, b = conns
+    add(a)
+    job = db.claim(a)
+    assert db.renew_lease(a, job)
+    a.execute("update reviews set lease_until = now() - interval '1 second'")  # worker a stalls
+    reclaimed = db.claim(b)
+    assert reclaimed.attempts == job.attempts + 1
+    assert not db.renew_lease(a, job)  # a must not post now
+    db.mark_posted(b, reclaimed.id, 99)
+    a.execute("update reviews set status = 'queued'")
+    assert db.claim(a).github_review_id == 99

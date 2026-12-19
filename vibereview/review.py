@@ -153,8 +153,10 @@ def review_batch(files: list[FileDiff], llm, result: ReviewResult, context: dict
 
 
 def review_diff(diff_text: str, llm, max_total_tokens: int = MAX_TOTAL_TOKENS,
-                context_for=None, only_lines: dict[str, set[int]] | None = None) -> ReviewResult:
-    """context_for(files) -> {path: usages}; only_lines: review just these lines (re-review after a push)."""
+                context_for=None, only_lines: dict[str, set[int]] | None = None,
+                before_batch=None) -> ReviewResult:
+    """context_for(files) -> {path: usages}; only_lines: review just these lines (re-review after a push);
+    before_batch(): called before each model call (the worker renews its lease there)."""
     result = ReviewResult()
     candidates, flagged = [], set()
     for f in parse(diff_text):
@@ -184,11 +186,13 @@ def review_diff(diff_text: str, llm, max_total_tokens: int = MAX_TOTAL_TOKENS,
                                           transient=False))
             continue
         if batch and batch_cost + cost > MAX_BATCH_TOKENS:
+            before_batch and before_batch()
             review_batch(batch, llm, result, context, flagged)
             batch, batch_cost = [], 0
         batch.append(f)
         batch_cost += cost
         spent += cost
     if batch:
+        before_batch and before_batch()
         review_batch(batch, llm, result, context, flagged)
     return result
