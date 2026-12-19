@@ -8,3 +8,5 @@ eval/results/mock__*
 .env.*
 !.env.example
 *.pem
+build/
+dist/
