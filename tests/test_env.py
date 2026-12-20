@@ -110,3 +110,12 @@ def test_requirements_txt_matches_pyproject_dependencies():
     declared = tomllib.loads((root / "pyproject.toml").read_text())["project"]["dependencies"]
     lines = [l.strip() for l in (root / "requirements.txt").read_text().splitlines()]
     assert [l for l in lines if l and not l.startswith("#")] == declared
+
+
+def test_unencoded_at_sign_in_the_password_is_an_error(monkeypatch, capsys):
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "x" * 40)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://postgres.ref:p@ss1234@aws-1-eu-west-1.pooler.supabase.com:5432/postgres")
+    assert any("percent-encode" in e for e in env.check("web")[0])
+    assert main(["check", "web"]) == 1 and "p@ss1234" not in capsys.readouterr().out
+    monkeypatch.setenv("DATABASE_URL", "postgresql://postgres.ref:p%40ss1234@aws-1-eu-west-1.pooler.supabase.com:5432/postgres")
+    assert env.check("web")[0] == []

@@ -34,6 +34,9 @@ def check(role: str) -> tuple[list[str], list[str]]:
     url = get("DATABASE_URL")
     if url and not re.match(r"postgres(ql)?://", url):
         errors.append("DATABASE_URL is not a postgresql:// URL")
+    if url.split("/", 3)[2:3] and url.split("/", 3)[2].count("@") > 1:
+        # The driver splits at the first "@" and resolves the rest of the password as a host.
+        errors.append("DATABASE_URL password contains '@' or another reserved character: percent-encode it (@ -> %40)")
     if re.search(r"@db\.[a-z0-9]+\.supabase\.co\b", url):
         warnings.append("DATABASE_URL uses Supabase's direct host (IPv6 only); use the Session pooler string")
     if "GITHUB_APP_ID" in names and get("GITHUB_APP_ID") and not get("GITHUB_APP_ID").isdigit():
