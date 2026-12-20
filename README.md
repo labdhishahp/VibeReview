@@ -33,6 +33,15 @@ What makes the comments trustworthy:
 - **Secrets never reach the model.** They are redacted and get a deterministic comment.
 - **Re-reviews judge only new commits**, so a push never repeats old comments.
 
+## Watching reviews live
+
+With `DASHBOARD_TOKEN` set, `https://<host>/live#t=<DASHBOARD_TOKEN>` shows each
+incoming pull request as it is queued and reviewed: progress per file batch, the
+whole-PR diff, the diff since the previous review, and comments appearing on their
+lines as each batch finishes, before the review is posted to GitHub. Diffs are
+fetched from GitHub when viewed and never stored; the token sits in the URL
+fragment, which browsers do not send to servers. Unset, the page does not exist.
+
 ## Two ways to run it
 
 | Mode | Setup | Good for |
@@ -60,6 +69,7 @@ Full reference with sources for every value: [docs/deployment.md](docs/deploymen
 | `DATABASE_URL` | App mode; Supabase **Session pooler** string |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET` | App mode |
 | `RUN_WORKER=1` | run the worker inside the web process (single-service hosting; leave unset on Railway) |
+| `DASHBOARD_TOKEN` | enables the live page at `/live#t=<token>` (32+ random characters; needs the App credentials on the web service) |
 | `ALLOWED_INSTALLATIONS` | comma-separated installation ids allowed to use this deployment (unset: all) |
 | `LLM_DAILY_REQUESTS` | model requests per UTC day across all workers (default 45; free tier allows 50) |
 

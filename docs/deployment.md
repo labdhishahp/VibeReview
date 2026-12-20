@@ -26,6 +26,7 @@ it prints variable names and problems, never values.
 | `GITHUB_APP_ID` | worker | yes | Numeric App ID, used to sign app JWTs | GitHub App settings page → **About** → App ID |
 | `GITHUB_APP_PRIVATE_KEY` | worker | yes | The App's private key (PEM) | GitHub App settings → **Private keys** → *Generate*. Paste the PEM as is (multi-line) or with newlines written as `\n` |
 | `OPENROUTER_API_KEY` | worker | yes | Model API key. Without it the worker refuses to start: it never posts mock reviews | openrouter.ai → **Keys** (free) |
+| `DASHBOARD_TOKEN` | web | optional | Enables the live page `/live#t=<token>`. The web service then also needs `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY` (it fetches diffs as the App) | Generate 32+ random characters, like the webhook secret |
 | `ALLOWED_INSTALLATIONS` | web | recommended | Comma-separated installation ids allowed to use this deployment | The number at the end of the URL of the installation's *Configure* page |
 | `LLM_MODEL` | worker | no | Default `nvidia/nemotron-3-ultra-550b-a55b:free` | openrouter.ai model list |
 | `LLM_DAILY_REQUESTS` | worker | no | Model requests per UTC day, all workers together (default 45; free tier: 50) | your choice |

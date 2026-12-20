@@ -111,6 +111,15 @@ and output capped at 4k tokens; the model is one `LLM_MODEL` line in `.env`.
 `openrouter/free` was rejected because it routes to a random model, which makes
 quality unmeasurable.
 
+**Live page.** `/live` shows each job's progress, the whole-PR diff
+(`base...head`), the diff since the previous review (`since...head`) and the
+comments of the current attempt as each batch finishes (`live_comments`, written
+by the worker's `after_batch` hook and cleared when an attempt restarts). Diffs
+are fetched from GitHub on view and cached in memory per commit pair, so no code
+is stored. Access needs `DASHBOARD_TOKEN`, carried in the URL fragment and sent
+as a bearer header; the page renders everything as text under a strict CSP.
+Polling every 2 s instead of server-sent events: simpler, and fast enough to watch.
+
 ## 4. Failure handling
 
 | Failure | Behaviour |
