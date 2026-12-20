@@ -100,3 +100,13 @@ def test_start_launches_uvicorn_on_the_host_port(monkeypatch):
     monkeypatch.setattr("os.execvp", lambda prog, args: launched.append(args))
     main(["start"])
     assert launched == [["uvicorn", "vibereview.app:app", "--host", "0.0.0.0", "--port", "4321"]]
+
+
+def test_requirements_txt_matches_pyproject_dependencies():
+    import tomllib
+    from pathlib import Path
+
+    root = Path(__file__).parent.parent
+    declared = tomllib.loads((root / "pyproject.toml").read_text())["project"]["dependencies"]
+    lines = [l.strip() for l in (root / "requirements.txt").read_text().splitlines()]
+    assert [l for l in lines if l and not l.startswith("#")] == declared

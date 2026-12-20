@@ -70,7 +70,9 @@ GitHub → Settings → Developer settings → GitHub Apps → **New GitHub App*
 Create a project, add the repository twice (**New → GitHub Repo**), and name the
 services **`web`** and **`worker`**. Nothing else is required in the dashboard:
 
-- `requirements.txt` makes Railpack install the package (`.`) with its pinned dependencies.
+- `requirements.txt` lists the pinned dependencies (kept equal to `pyproject.toml` by a
+  test). Railpack installs it before copying the source, so it must not contain `.`;
+  the app runs from the source tree.
 - `railpack.json` sets one start command, `python -m vibereview start`. It runs the
   worker when Railway's `RAILWAY_SERVICE_NAME` contains "worker", otherwise the web
   server on `$PORT`. Set `VIBEREVIEW_ROLE=web|worker` to choose explicitly.

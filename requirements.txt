@@ -1,3 +1,10 @@
-# Railway's builder installs this file; "." installs VibeReview itself with the pinned
-# dependencies from pyproject.toml, so versions are declared in one place only.
-.
+# Installed by Railway's builder before the source is copied, so this lists only
+# third-party dependencies; the app runs from the source tree (python -m vibereview).
+# Must match [project] dependencies in pyproject.toml (tests/test_env.py checks it).
+fastapi==0.168.3
+httpx==0.29.0
+psycopg[binary]==3.3.10
+pydantic==2.14.4
+pyjwt[crypto]==2.15.1
+python-dotenv==1.2.4
+uvicorn==0.58.0
