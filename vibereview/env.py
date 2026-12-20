@@ -27,6 +27,9 @@ def check(role: str) -> tuple[list[str], list[str]]:
     names = list(ROLES[role])
     if role == "web" and os.environ.get("RUN_WORKER") == "1":
         names += [n for n in ROLES["worker"] if n not in names]
+    if role == "web" and os.environ.get("DASHBOARD_TOKEN", "").strip():
+        # The live page fetches diffs from GitHub as the App.
+        names += [n for n in ("GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY") if n not in names]
     get = lambda n: os.environ.get(n, "").strip()  # noqa: E731
     errors = [f"{n} is not set" for n in names if not get(n)]
     warnings = []
@@ -46,6 +49,8 @@ def check(role: str) -> tuple[list[str], list[str]]:
         errors.append("GITHUB_APP_PRIVATE_KEY is not a PEM private key (newlines may be written as \\n)")
     if "GITHUB_WEBHOOK_SECRET" in names and 0 < len(get("GITHUB_WEBHOOK_SECRET")) < 16:
         warnings.append("GITHUB_WEBHOOK_SECRET is short; use at least 32 random characters")
+    if 0 < len(get("DASHBOARD_TOKEN")) < 32:
+        warnings.append("DASHBOARD_TOKEN is short; use at least 32 random characters")
     allowed = get("ALLOWED_INSTALLATIONS")
     if allowed and not all(a.strip().isdigit() for a in allowed.split(",")):
         errors.append("ALLOWED_INSTALLATIONS must be comma-separated numeric installation ids")

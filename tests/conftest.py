@@ -8,7 +8,7 @@ import pytest
 # credentials from the shell. Tests set what they need explicitly.
 dotenv.load_dotenv = lambda *a, **k: False
 for name in [n for n in os.environ if n.startswith(("OPENROUTER_", "GITHUB_", "LLM_"))] + [
-        "DATABASE_URL", "ALLOWED_INSTALLATIONS", "RUN_WORKER"]:
+        "DATABASE_URL", "ALLOWED_INSTALLATIONS", "RUN_WORKER", "DASHBOARD_TOKEN"]:
     os.environ.pop(name, None)
 
 

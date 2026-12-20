@@ -520,3 +520,72 @@ def test_progress_and_comments_are_published_batch_by_batch(monkeypatch):
     worker.run_once(object(), lambda inst: gh, Scripted(A_COMMENT, '{"comments": []}'))
     assert q.progress[0] == ("start", "base0", "old")  # incremental: changes since "old"
     assert q.progress[1:] == [(1, 1, [("a.py", 1)])]  # last batch and "done" are one update
+
+
+# --- live page API --------------------------------------------------------------
+
+def live_job(**kw):
+    return db.JobView(**{"id": 3, "kind": "review", "repo": "o/r", "pr": 5, "head_sha": "h" * 40, "status": "running",
+                         "attempts": 1, "detail": None, "created_at": datetime.now(timezone.utc), "finished_at": None,
+                         "installation_id": 9, "base_sha": "b" * 40, "since_sha": "s" * 40, "files_total": 2,
+                         "files_done": 1, "github_review_id": None, **kw})
+
+
+@pytest.fixture
+def live(client, monkeypatch):
+    import contextlib
+    monkeypatch.setenv("DASHBOARD_TOKEN", "t" * 40)
+    monkeypatch.setattr(db, "connect", lambda: contextlib.nullcontext())
+    monkeypatch.setattr(db, "recent_jobs", lambda conn: [live_job()])
+    comment = db.LiveComment(path="a.py", line=2, severity="high", category="bug", message="boom")
+    monkeypatch.setattr(db, "job_with_comments", lambda conn, jid: (live_job(), [comment]) if jid == 3 else (None, []))
+    diffs = {"b" * 40: "diff --git a/a.py b/a.py\n+x\n", "s" * 40: "diff --git a/a.py b/a.py\n+y\n"}
+    monkeypatch.setattr(app_mod, "cached_diff", lambda inst, repo, base, head: diffs[base])
+    return client
+
+
+AUTH = {"Authorization": "Bearer " + "t" * 40}
+
+
+def test_live_feature_is_invisible_without_a_token(client, monkeypatch):
+    monkeypatch.delenv("DASHBOARD_TOKEN", raising=False)
+    assert client.get("/live").status_code == 404 and client.get("/api/jobs").status_code == 404
+
+
+def test_live_page_is_served_with_a_strict_policy(live):
+    r = live.get("/live")
+    assert r.status_code == 200 and "VibeReview · live" in r.text
+    assert "default-src 'none'" in r.headers["content-security-policy"] and r.headers["referrer-policy"] == "no-referrer"
+
+
+def test_live_api_requires_the_token(live):
+    assert live.get("/api/jobs").status_code == 401
+    assert live.get("/api/jobs", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert live.get("/api/jobs", headers=AUTH).json()[0]["repo"] == "o/r"
+
+
+def test_job_detail_has_both_diffs_and_live_comments(live):
+    d = live.get("/api/jobs/3", headers=AUTH).json()
+    assert d["pr_diff"].endswith("+x\n") and d["since_diff"].endswith("+y\n") and not d["truncated"]
+    assert d["comments"] == [{"path": "a.py", "line": 2, "severity": "high", "category": "bug", "message": "boom"}]
+    assert live.get("/api/jobs/999", headers=AUTH).status_code == 404
+
+
+def test_job_detail_survives_github_errors_and_huge_diffs(live, monkeypatch):
+    from vibereview.github import GitHubError
+
+    def failing(inst, repo, base, head):
+        if base == "s" * 40:
+            raise GitHubError("gone", 404)
+        return "x" * (app_mod.MAX_DIFF_CHARS + 10)
+
+    monkeypatch.setattr(app_mod, "cached_diff", failing)
+    d = live.get("/api/jobs/3", headers=AUTH).json()
+    assert d["since_diff"] == "(diff unavailable: GitHub returned 404)"
+    assert len(d["pr_diff"]) == app_mod.MAX_DIFF_CHARS and d["truncated"]
+
+
+def test_job_not_started_yet_has_no_diffs(live, monkeypatch):
+    monkeypatch.setattr(db, "job_with_comments", lambda conn, jid: (live_job(base_sha=None, since_sha=None, status="queued"), []))
+    d = live.get("/api/jobs/3", headers=AUTH).json()
+    assert d["pr_diff"] is None and d["since_diff"] is None

@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VibeReview · live</title>
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --line:#232733; --text:#e6e8ee; --mute:#8b91a1; --add:#12321f; --del:#3a1618;
+          --high:#ff5c5c; --medium:#ffa94d; --low:#ffd43b; --ok:#51cf66; --run:#4dabf7; }
+  * { box-sizing:border-box } body { margin:0; font:14px/1.45 system-ui,sans-serif; background:var(--bg); color:var(--text) }
+  header { padding:12px 18px; border-bottom:1px solid var(--line); display:flex; gap:12px; align-items:baseline }
+  header b { font-size:16px } header span { color:var(--mute) }
+  main { display:grid; grid-template-columns:340px 1fr; height:calc(100vh - 49px) }
+  #jobs { overflow:auto; border-right:1px solid var(--line) }
+  .job { padding:10px 14px; border-bottom:1px solid var(--line); cursor:pointer } .job:hover, .job.sel { background:var(--panel) }
+  .job small { color:var(--mute) } .badge { font-size:11px; padding:1px 7px; border-radius:9px; border:1px solid currentColor; margin-left:6px }
+  .queued{color:var(--mute)} .running{color:var(--run)} .done{color:var(--ok)} .failed{color:var(--high)}
+  #detail { overflow:auto; padding:16px 20px } .mute { color:var(--mute) }
+  .bar { height:6px; background:var(--line); border-radius:3px; margin:8px 0 14px; overflow:hidden } .bar i { display:block; height:100%; background:var(--run) }
+  .tabs button { background:var(--panel); color:var(--text); border:1px solid var(--line); padding:6px 12px; cursor:pointer; border-radius:6px 6px 0 0 }
+  .tabs button.on { border-bottom-color:var(--bg); background:var(--bg) }
+  .file { margin:14px 0; border:1px solid var(--line); border-radius:6px; overflow:hidden }
+  .file h4 { margin:0; padding:6px 10px; background:var(--panel); font:600 13px ui-monospace,monospace }
+  table { border-collapse:collapse; width:100%; font:12.5px/1.5 ui-monospace,monospace }
+  td { padding:0 8px; white-space:pre-wrap; word-break:break-all; vertical-align:top } td.n { color:var(--mute); text-align:right; width:52px; user-select:none }
+  tr.add td.c { background:var(--add) } tr.del td.c { background:var(--del) } tr.hunk td { color:var(--run); background:var(--panel) }
+  tr.note td { padding:6px 10px; font:13px/1.45 system-ui,sans-serif; background:var(--panel); border-left:3px solid var(--sev) }
+</style>
+</head>
+<body>
+<header><b>VibeReview · live</b><span id="state">connecting…</span></header>
+<main><div id="jobs"></div><div id="detail"><p class="mute">Select a review. New pull requests appear here as they arrive.</p></div></main>
+<script>
+"use strict";
+// The token lives in the URL fragment (#t=...): browsers never send fragments to servers or in Referer headers.
+const token = new URLSearchParams(location.hash.slice(1)).get("t") || "";
+const $ = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+let selected = null, tab = "since", lastDetail = null;
+
+async function api(path) {
+  const r = await fetch(path, { headers: { Authorization: "Bearer " + token }, cache: "no-store" });
+  if (!r.ok) throw new Error(r.status === 401 ? "wrong or missing token" : "HTTP " + r.status);
+  return r.json();
+}
+
+function renderJobs(jobs) {
+  const box = document.getElementById("jobs"); box.replaceChildren();
+  for (const j of jobs) {
+    const row = $("div", "job" + (j.id === selected ? " sel" : ""));
+    const title = $("div"); title.append($("b", null, `${j.repo} #${j.pr}`), $("span", "badge " + j.status, j.status));
+    const what = j.kind === "feedback" ? "feedback" : (j.since_sha ? "changes since " + j.since_sha.slice(0, 7) : "whole PR");
+    row.append(title, $("small", null, `${j.head_sha.slice(0, 7)} · ${what} · ${new Date(j.created_at).toLocaleTimeString()}`));
+    row.onclick = () => { selected = j.id; tab = j.since_sha ? "since" : "pr"; lastDetail = null; refresh(); };
+    box.append(row);
+  }
+}
+
+// Unified diff -> rows with new-file line numbers, so comments can sit under their line.
+function parseDiff(text) {
+  const files = []; let f = null, nl = 0, ol = 0;
+  for (const line of text.split("\n")) {
+    if (line.startsWith("diff --git ")) { f = { path: line.split(" b/").pop(), rows: [] }; files.push(f); continue; }
+    if (!f) continue;
+    if (line.startsWith("+++ ") && !f.rows.length) { if (line !== "+++ /dev/null") f.path = line.slice(4).replace(/^b\//, ""); continue; }
+    const h = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (h) { ol = +h[1]; nl = +h[2]; f.rows.push({ kind: "hunk", text: line }); continue; }
+    if (!f.rows.length) continue;
+    if (line.startsWith("+")) f.rows.push({ kind: "add", n: nl++, text: line.slice(1) });
+    else if (line.startsWith("-")) f.rows.push({ kind: "del", o: ol++, text: line.slice(1) });
+    else if (!line.startsWith("\\")) { f.rows.push({ kind: "ctx", n: nl++, text: line.slice(1) }); ol++; }
+  }
+  return files;
+}
+
+function renderDiff(text, comments) {
+  const out = $("div");
+  if (text == null) { out.append($("p", "mute", "Waiting for the worker to start this review…")); return out; }
+  if (!text.trim()) { out.append($("p", "mute", "No changes.")); return out; }
+  const byLine = new Map(); for (const c of comments) { const k = c.path + ":" + c.line; (byLine.get(k) || byLine.set(k, []).get(k)).push(c); }
+  for (const f of parseDiff(text)) {
+    const box = $("div", "file"); box.append($("h4", null, f.path));
+    const table = $("table");
+    for (const r of f.rows) {
+      const tr = $("tr", r.kind);
+      tr.append($("td", "n", r.kind === "del" ? "" : (r.n ?? "")), $("td", "c", (r.kind === "add" ? "+ " : r.kind === "del" ? "- " : "  ") + r.text));
+      if (r.kind === "hunk") tr.firstChild.textContent = "";
+      table.append(tr);
+      for (const c of (r.kind !== "del" && byLine.get(f.path + ":" + r.n)) || []) {
+        const note = $("tr", "note"); const td = $("td"); td.colSpan = 2;
+        td.style.setProperty("--sev", `var(--${c.severity})`);
+        td.append($("b", null, `${c.severity} · ${c.category}  `), document.createTextNode(c.message));
+        note.append(td); table.append(note);
+      }
+    }
+    box.append(table); out.append(box);
+  }
+  return out;
+}
+
+function renderDetail(d) {
+  const j = d.job, box = document.getElementById("detail"); box.replaceChildren();
+  const head = $("h2", null, `${j.repo} #${j.pr}`); head.append($("span", "badge " + j.status, j.status));
+  const scope = j.since_sha ? `reviewing only the changes since ${j.since_sha.slice(0, 7)}` : "reviewing the whole pull request";
+  box.append(head, $("div", "mute", `commit ${j.head_sha.slice(0, 7)} · ${scope} · attempt ${j.attempts}`));
+  const total = j.files_total || 0, done = j.files_done || 0;
+  const bar = $("div", "bar"); const fill = $("i"); fill.style.width = (total ? 100 * done / total : (j.status === "done" ? 100 : 0)) + "%"; bar.append(fill);
+  box.append(bar, $("div", "mute", `${done}/${total} files reviewed · ${d.comments.length} comment(s)` + (j.detail ? ` · ${j.detail}` : "")));
+  const tabs = $("div", "tabs"); tabs.style.marginTop = "14px";
+  const views = [["pr", "Whole pull request"]]; if (j.since_sha) views.unshift(["since", "Since last review"]);
+  for (const [key, label] of views) {
+    const b = $("button", tab === key ? "on" : "", label); b.onclick = () => { tab = key; renderDetail(d); }; tabs.append(b);
+  }
+  box.append(tabs, renderDiff(tab === "since" ? d.since_diff : d.pr_diff, d.comments));
+  if (d.truncated) box.append($("p", "mute", "Diff truncated for display."));
+}
+
+async function refresh() {
+  try {
+    renderJobs(await api("/api/jobs"));
+    if (selected != null) {
+      const d = await api("/api/jobs/" + selected);
+      const key = JSON.stringify([d.job, d.comments.length, !!d.pr_diff]);
+      if (key !== lastDetail) { lastDetail = key; renderDetail(d); }
+    }
+    document.getElementById("state").textContent = "live · updated " + new Date().toLocaleTimeString();
+  } catch (e) { document.getElementById("state").textContent = "error: " + e.message; }
+}
+if (!token) document.getElementById("state").textContent = "add #t=<DASHBOARD_TOKEN> to the URL";
+else { refresh(); setInterval(refresh, 2000); }
+</script>
+</body>
+</html>

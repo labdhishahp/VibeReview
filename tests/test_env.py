@@ -7,7 +7,7 @@ PEM = "-----BEGIN RSA PRIVATE KEY-----\\nMIIEabc\\n-----END RSA PRIVATE KEY-----
 POOLER = "postgresql://postgres.ref:pw@aws-0-eu-west-1.pooler.supabase.com:5432/postgres"
 ALL = ["DATABASE_URL", "GITHUB_WEBHOOK_SECRET", "GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "OPENROUTER_API_KEY",
        "RUN_WORKER", "ALLOWED_INSTALLATIONS", "LLM_DAILY_REQUESTS", "LLM_MAX_OUTPUT_TOKENS",
-       "RAILWAY_SERVICE_NAME", "VIBEREVIEW_ROLE", "PORT"]
+       "RAILWAY_SERVICE_NAME", "VIBEREVIEW_ROLE", "PORT", "DASHBOARD_TOKEN"]
 
 
 @pytest.fixture(autouse=True)
@@ -119,3 +119,11 @@ def test_unencoded_at_sign_in_the_password_is_an_error(monkeypatch, capsys):
     assert main(["check", "web"]) == 1 and "p@ss1234" not in capsys.readouterr().out
     monkeypatch.setenv("DATABASE_URL", "postgresql://postgres.ref:p%40ss1234@aws-1-eu-west-1.pooler.supabase.com:5432/postgres")
     assert env.check("web")[0] == []
+
+
+def test_live_page_needs_app_credentials_to_fetch_diffs(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", POOLER)
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "x" * 40)
+    monkeypatch.setenv("DASHBOARD_TOKEN", "short")
+    errors, warnings = env.check("web")
+    assert "GITHUB_APP_ID is not set" in errors and any("DASHBOARD_TOKEN is short" in w for w in warnings)

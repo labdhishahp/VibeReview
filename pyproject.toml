@@ -21,5 +21,8 @@ dev = ["pytest==9.2.0", "pgserver==0.1.4"]
 [tool.setuptools]
 packages = ["vibereview"]  # eval/ and tests/ are not part of the installed package
 
+[tool.setuptools.package-data]
+vibereview = ["live.html"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
