@@ -3,6 +3,7 @@
   python -m vibereview action               review the PR of the current GitHub Actions run
   python -m vibereview worker               process queued reviews (GitHub App mode)
   python -m vibereview check web|worker     validate configuration (prints names, never values)
+  python -m vibereview start                web or worker, chosen by VIBEREVIEW_ROLE or the Railway service name
 """
 
 from __future__ import annotations
@@ -33,6 +34,15 @@ def run_action(env, llm, gh: GitHub) -> str:
     return render_summary(result)
 
 
+def role() -> str:
+    """VIBEREVIEW_ROLE wins; otherwise a Railway service named like "worker" is the worker.
+    One start command for both services, so the host needs no per-service command."""
+    explicit = os.environ.get("VIBEREVIEW_ROLE", "").strip().lower()
+    if explicit:
+        return explicit
+    return "worker" if "worker" in os.environ.get("RAILWAY_SERVICE_NAME", "").lower() else "web"
+
+
 def main(argv: list[str]) -> int:
     load_dotenv()
     llm = llm_mod.from_env()
@@ -53,6 +63,19 @@ def main(argv: list[str]) -> int:
             print(line)
         print(f"{argv[1]} configuration {'INVALID' if errors else 'OK'}")
         return 1 if errors else 0
+    if argv == ["start"]:
+        if role() == "worker":
+            return main(["worker"])
+        if role() != "web":
+            print(f"VIBEREVIEW_ROLE must be web or worker, not {role()!r}")
+            return 2
+        errors, _ = env.check("web")
+        if errors:
+            print("invalid web configuration: " + "; ".join(errors))
+            return 2
+        # exec, not a child process: uvicorn becomes PID 1 and receives the host's SIGTERM directly.
+        os.execvp("uvicorn", ["uvicorn", "vibereview.app:app", "--host", "0.0.0.0",
+                              "--port", os.environ.get("PORT", "8000")])
     if argv == ["worker"]:
         import threading
 

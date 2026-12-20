@@ -6,7 +6,8 @@ from vibereview.__main__ import main
 PEM = "-----BEGIN RSA PRIVATE KEY-----\\nMIIEabc\\n-----END RSA PRIVATE KEY-----"
 POOLER = "postgresql://postgres.ref:pw@aws-0-eu-west-1.pooler.supabase.com:5432/postgres"
 ALL = ["DATABASE_URL", "GITHUB_WEBHOOK_SECRET", "GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "OPENROUTER_API_KEY",
-       "RUN_WORKER", "ALLOWED_INSTALLATIONS", "LLM_DAILY_REQUESTS", "LLM_MAX_OUTPUT_TOKENS"]
+       "RUN_WORKER", "ALLOWED_INSTALLATIONS", "LLM_DAILY_REQUESTS", "LLM_MAX_OUTPUT_TOKENS",
+       "RAILWAY_SERVICE_NAME", "VIBEREVIEW_ROLE", "PORT"]
 
 
 @pytest.fixture(autouse=True)
@@ -71,3 +72,31 @@ def test_direct_supabase_host_and_short_secret_are_warnings(monkeypatch):
 def test_pem_with_escaped_newlines_is_accepted(monkeypatch):
     monkeypatch.setenv("GITHUB_APP_PRIVATE_KEY", PEM)
     assert env.private_key().count("\n") == 2
+
+
+@pytest.mark.parametrize("service,explicit,expected", [
+    ("web", "", "web"), ("worker", "", "worker"), ("vibereview-worker", "", "worker"),
+    ("", "", "web"), ("web", "worker", "worker"), ("worker", "WEB", "web"),
+])
+def test_start_picks_the_role_from_the_service_name_or_override(monkeypatch, service, explicit, expected):
+    from vibereview.__main__ import role
+    monkeypatch.setenv("RAILWAY_SERVICE_NAME", service)
+    monkeypatch.setenv("VIBEREVIEW_ROLE", explicit)
+    assert role() == expected
+
+
+def test_start_refuses_a_misconfigured_web_service_before_launching(monkeypatch, capsys):
+    monkeypatch.setenv("RAILWAY_SERVICE_NAME", "web")
+    monkeypatch.setattr("os.execvp", lambda *a: pytest.fail("must not start uvicorn"))
+    assert main(["start"]) == 2
+    assert "GITHUB_WEBHOOK_SECRET is not set" in capsys.readouterr().out
+
+
+def test_start_launches_uvicorn_on_the_host_port(monkeypatch):
+    for n, v in {"DATABASE_URL": POOLER, "GITHUB_WEBHOOK_SECRET": "x" * 40, "PORT": "4321",
+                 "RAILWAY_SERVICE_NAME": "web"}.items():
+        monkeypatch.setenv(n, v)
+    launched = []
+    monkeypatch.setattr("os.execvp", lambda prog, args: launched.append(args))
+    main(["start"])
+    assert launched == [["uvicorn", "vibereview.app:app", "--host", "0.0.0.0", "--port", "4321"]]

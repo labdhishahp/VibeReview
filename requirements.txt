@@ -1,0 +1,3 @@
+# Railway's builder installs this file; "." installs VibeReview itself with the pinned
+# dependencies from pyproject.toml, so versions are declared in one place only.
+.

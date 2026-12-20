@@ -68,22 +68,33 @@ GitHub → Settings → Developer settings → GitHub Apps → **New GitHub App*
 ## 4. Railway services
 
 Create a project, add the repository twice (**New → GitHub Repo**), and name the
-services `web` and `worker`. Python comes from `.python-version` (3.12).
+services **`web`** and **`worker`**. Nothing else is required in the dashboard:
+
+- `requirements.txt` makes Railpack install the package (`.`) with its pinned dependencies.
+- `railpack.json` sets one start command, `python -m vibereview start`. It runs the
+  worker when Railway's `RAILWAY_SERVICE_NAME` contains "worker", otherwise the web
+  server on `$PORT`. Set `VIBEREVIEW_ROLE=web|worker` to choose explicitly.
+- Both roles validate their configuration before starting and exit with the names
+  of missing or malformed variables.
+- Python comes from `.python-version` (3.12).
+
+Recommended dashboard settings:
 
 | Setting | web | worker |
 |---|---|---|
-| Build command | `pip install .` | `pip install .` |
-| Pre-deploy command | `python -m vibereview check web` | `python -m vibereview check worker` |
-| Start command | `uvicorn vibereview.app:app --host 0.0.0.0 --port $PORT` | `python -m vibereview worker` |
 | Healthcheck path | `/health` | none (no HTTP server) |
 | Public networking | generate a domain | none |
 | Restart policy | On failure, max 3 retries | On failure, max 3 retries |
 | Replicas | 1 | 1 (more are safe: jobs are claimed with `SKIP LOCKED`) |
 
+Equivalent explicit commands, if you prefer to set them per service: start
+`uvicorn vibereview.app:app --host 0.0.0.0 --port $PORT` (web) or
+`python -m vibereview worker` (worker); pre-deploy `python -m vibereview check web|worker`.
+
 Why these choices:
 
-- **Pre-deploy check**: a missing or malformed variable fails the deploy with a
-  named error before the old deployment is replaced.
+- **Configuration check at start**: a missing or malformed variable stops the
+  new deployment with a named error; the previous deployment keeps running.
 - **Restart policy with a retry limit**: a crash is retried, but a rejected
   model key (the worker exits on purpose) cannot restart forever.
 - **Draining**: on SIGTERM the worker stops claiming jobs and finishes the one
