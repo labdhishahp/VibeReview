@@ -1,6 +1,15 @@
 import os
 
+import dotenv
 import pytest
+
+# Tests must never see the developer's real configuration: no .env loading (modules
+# import load_dotenv after this file runs, so they get the no-op), and no inherited
+# credentials from the shell. Tests set what they need explicitly.
+dotenv.load_dotenv = lambda *a, **k: False
+for name in [n for n in os.environ if n.startswith(("OPENROUTER_", "GITHUB_", "LLM_"))] + [
+        "DATABASE_URL", "ALLOWED_INSTALLATIONS", "RUN_WORKER"]:
+    os.environ.pop(name, None)
 
 
 @pytest.fixture(scope="session")
