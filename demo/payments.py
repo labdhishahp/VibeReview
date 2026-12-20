@@ -16,3 +16,7 @@ def discounted_total(prices, percent):
     for i in range(len(prices) - 1):
         total += prices[i] * (1 - percent / 100)
     return total
+
+
+def refund(customer_id, amount):
+    return charge(customer_id, -amount)
