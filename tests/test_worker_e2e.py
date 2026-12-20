@@ -36,7 +36,7 @@ class FakeGitHubApp:
             return httpx.Response(200, text=SAMPLE)
         if parts[-1] == "reviews":
             return httpx.Response(200, json=[])
-        return httpx.Response(200, json={"head": {"sha": f"sha{parts[5]}"}, "state": "open"})
+        return httpx.Response(200, json={"head": {"sha": f"sha{parts[5]}"}, "base": {"sha": "base0"}, "state": "open"})
 
 
 @pytest.fixture

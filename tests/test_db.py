@@ -106,7 +106,7 @@ def test_failed_attempts_are_not_a_baseline(conns):
 def test_migrations_apply_once_and_adopt_a_pre_migration_database(conns):
     a, _ = conns
     db.init(a)  # second start: nothing to do
-    assert [v for (v,) in a.execute("select version from schema_migrations order by 1")] == [1, 2, 3, 4]
+    assert [v for (v,) in a.execute("select version from schema_migrations order by 1")] == [1, 2, 3, 4, 5]
     a.execute("drop table schema_migrations")  # a database created before versioned migrations
     db.init(a)
     assert a.execute("select count(*) from schema_migrations").fetchone() == (len(db.MIGRATIONS),)
@@ -167,13 +167,32 @@ def test_live_database_from_stage4_upgrades_cleanly_and_keeps_its_data(url):
                         values (1, 'a.py', 3, 'high', 'bug', 'kept')""")
         db.init(conn)
         db.init(conn)  # a restart applies nothing twice
-        assert [v for (v,) in conn.execute("select version from schema_migrations order by 1")] == [1, 2, 3, 4]
+        assert [v for (v,) in conn.execute("select version from schema_migrations order by 1")] == [1, 2, 3, 4, 5]
         assert db.last_review(conn, "o/r", 5) == db.LastReview(sha="old", unreviewed=[])
         assert conn.execute("select message from comments").fetchone() == ("kept",)
         rls = dict(conn.execute("""select c.relname, c.relrowsecurity from pg_class c
                                    join pg_namespace n on n.oid = c.relnamespace
                                    where n.nspname = 'live_replica' and c.relkind = 'r'""").fetchall())
-        assert rls == {"reviews": True, "comments": True, "schema_migrations": True, "llm_usage": True}
+        assert rls == {"reviews": True, "comments": True, "schema_migrations": True, "llm_usage": True,
+                       "live_comments": True}
     finally:
         conn.execute("drop schema live_replica cascade")
         conn.close()
+
+
+def test_live_progress_round_trip_and_reset_per_attempt(conns):
+    from vibereview.review import Comment
+
+    a, _ = conns
+    add(a)
+    job = db.claim(a)
+    db.start_progress(a, job, "base1", None)
+    c = Comment(path="x.py", line=2, severity="high", category="bug", message="m")
+    db.record_progress(a, job, 1, 3, [c])
+    view, comments = db.job_with_comments(a, job.id)
+    assert (view.base_sha, view.since_sha, view.files_done, view.files_total) == ("base1", None, 1, 3)
+    assert [(x.path, x.line) for x in comments] == [("x.py", 2)]
+    db.start_progress(a, job, "base1", "s0")  # a retry starts clean
+    assert db.job_with_comments(a, job.id)[1] == []
+    assert [j.id for j in db.recent_jobs(a)] == [job.id]
+    assert db.job_with_comments(a, 999) == (None, [])

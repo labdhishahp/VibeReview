@@ -82,6 +82,24 @@ MIGRATIONS: list[tuple[int, str]] = [
     # only way several workers can respect that cap together.
     (4, """create table if not exists llm_usage (day date primary key, requests int not null);
            alter table llm_usage enable row level security;"""),
+    # Live page: what a review covers and how far it got, plus comments as each batch
+    # finishes (before the review is posted). Diffs are not stored: the page fetches them.
+    (5, """alter table reviews add column if not exists base_sha text;
+           alter table reviews add column if not exists since_sha text;
+           alter table reviews add column if not exists files_total int;
+           alter table reviews add column if not exists files_done int;
+           create table if not exists live_comments (
+               id         bigserial primary key,
+               review_id  bigint not null references reviews (id) on delete cascade,
+               attempt    int not null,
+               path       text not null,
+               line       int not null,
+               severity   text not null,
+               category   text not null,
+               message    text not null,
+               created_at timestamptz not null default now());
+           create index if not exists live_comments_review on live_comments (review_id, attempt);
+           alter table live_comments enable row level security;"""),
 ]
 
 
@@ -189,6 +207,74 @@ def defer_to_tomorrow(conn, job: Job, detail: str) -> None:
            where id = %s""",
         (detail, job.id),
     )
+
+
+class JobView(BaseModel):
+    id: int
+    kind: str
+    repo: str
+    pr: int
+    head_sha: str
+    status: str
+    attempts: int
+    detail: str | None
+    created_at: datetime
+    finished_at: datetime | None
+    installation_id: int
+    base_sha: str | None
+    since_sha: str | None  # set when only the changes since this commit were reviewed
+    files_total: int | None
+    files_done: int | None
+    github_review_id: int | None
+
+
+class LiveComment(BaseModel):
+    path: str
+    line: int
+    severity: str
+    category: str
+    message: str
+
+
+def start_progress(conn, job: Job, base_sha: str, since_sha: str | None) -> None:
+    """A new attempt starts from scratch: its earlier live comments are dropped."""
+    with conn.transaction():
+        conn.execute("""update reviews set base_sha = %s, since_sha = %s, files_total = null, files_done = 0
+                        where id = %s""", (base_sha, since_sha, job.id))
+        conn.execute("delete from live_comments where review_id = %s", (job.id,))
+
+
+def record_progress(conn, job: Job, files_done: int, files_total: int, comments: list) -> None:
+    with conn.transaction():
+        conn.execute("update reviews set files_done = %s, files_total = %s where id = %s",
+                     (files_done, files_total, job.id))
+        with conn.cursor() as cur:
+            cur.executemany(
+                """insert into live_comments (review_id, attempt, path, line, severity, category, message)
+                   values (%s, %s, %s, %s, %s, %s, %s)""",
+                [(job.id, job.attempts, c.path, c.line, c.severity, c.category, c.message) for c in comments])
+
+
+JOB_COLUMNS = """id, kind, repo, pr, head_sha, status, attempts, detail, created_at, finished_at, installation_id,
+                 base_sha, since_sha, files_total, files_done, github_review_id"""
+
+
+def recent_jobs(conn, limit: int = 30) -> list[JobView]:
+    with conn.cursor(row_factory=class_row(JobView)) as cur:
+        cur.execute(f"select {JOB_COLUMNS} from reviews order by id desc limit %s", (limit,))
+        return cur.fetchall()
+
+
+def job_with_comments(conn, job_id: int) -> tuple[JobView | None, list[LiveComment]]:
+    with conn.cursor(row_factory=class_row(JobView)) as cur:
+        job = cur.execute(f"select {JOB_COLUMNS} from reviews where id = %s", (job_id,)).fetchone()
+    if job is None:
+        return None, []
+    with conn.cursor(row_factory=class_row(LiveComment)) as cur:
+        comments = cur.execute(
+            """select path, line, severity, category, message from live_comments
+               where review_id = %s order by id""", (job_id,)).fetchall()
+    return job, comments
 
 
 def mark_posted(conn, job_id: int, github_review_id: int) -> None:

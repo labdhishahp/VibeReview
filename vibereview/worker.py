@@ -103,10 +103,12 @@ def review_pr(job: db.Job, gh: GitHub, llm, conn) -> str | None:
                                 "This pull request is too large for GitHub to provide a diff, so it was not reviewed.")
         db.mark_posted(conn, job.id, review["id"])
         return "diff too large to review"
-    only_lines = review_scope(job, gh, conn, diff)
+    only_lines, since_sha = review_scope(job, gh, conn, diff)
+    if conn is not None:
+        db.start_progress(conn, job, pr["base"]["sha"], since_sha)
     with tempfile.TemporaryDirectory() as tree:
         result = review_diff(diff, llm, context_for=usages_from(job, gh, tree), only_lines=only_lines,
-                             before_batch=lambda: before_model_call(conn, job))
+                             before_batch=lambda: before_model_call(conn, job), after_batch=live_progress(conn, job))
     if result.model_failed and job.attempts < db.MAX_ATTEMPTS:
         # Post nothing and record nothing: the job retries with backoff, and this commit
         # is not marked reviewed. On the last attempt the partial review is posted and its
@@ -132,21 +134,33 @@ def review_pr(job: db.Job, gh: GitHub, llm, conn) -> str | None:
     return None
 
 
-def review_scope(job: db.Job, gh: GitHub, conn, diff: str) -> dict[str, set[int]] | None:
+def review_scope(job: db.Job, gh: GitHub, conn, diff: str) -> tuple[dict[str, set[int]] | None, str | None]:
     """Lines to review: those added since the last posted review, plus every changed line
-    of files that review did not cover. None means review the whole PR."""
+    of files that review did not cover. Returns (scope, since_sha); (None, None) means the whole PR."""
     last = db.last_review(conn, job.repo, job.pr)
     if not last or last.sha == job.head_sha:
-        return None
+        return None, None
     try:
         scope = {f.path: set(f.added) for f in parse(gh.compare_diff(job.repo, last.sha, job.head_sha))}
     except GitHubError:
         log.info("job %s: %s not comparable (force-push?); full review", job.id, last.sha[:7])
-        return None
+        return None, None
     for f in parse(diff):
         if f.path in last.unreviewed:
             scope[f.path] = set(f.added)  # never reviewed: the whole file's change, not just the new part
-    return scope
+    return scope, last.sha
+
+
+def live_progress(conn, job: db.Job):
+    """after_batch hook: publish files done and the comments found since the last call."""
+    seen = 0
+
+    def after_batch(done: int, total: int, result) -> None:
+        nonlocal seen
+        new, seen = result.comments[seen:], len(result.comments)
+        if conn is not None:
+            db.record_progress(conn, job, done, total, new)
+    return after_batch
 
 
 def usages_from(job: db.Job, gh: GitHub, tree: str):

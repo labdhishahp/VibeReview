@@ -95,7 +95,7 @@ def fake_github(head_sha="abc", state="open", review_status=200, comments_status
             return httpx.Response(404) if compare is None else httpx.Response(200, text=compare)
         if req.headers["Accept"] == "application/vnd.github.diff":
             return httpx.Response(200, text=diff)
-        return httpx.Response(200, json={"head": {"sha": head_sha}, "state": state})
+        return httpx.Response(200, json={"head": {"sha": head_sha}, "base": {"sha": "base0"}, "state": state})
 
     gh = GitHub("t", client=httpx.Client(transport=httpx.MockTransport(handler)))
     gh.posted = posted
@@ -106,7 +106,7 @@ class FakeQueue:
     def __init__(self, jobs, pending=(), last_sha=None, unreviewed=()):
         self.jobs, self.outcomes, self.saved, self.pending = list(jobs), [], [], list(pending)
         self.last = db.LastReview(sha=last_sha, unreviewed=list(unreviewed)) if last_sha else None
-        self.checkouts, self.marked = [], []
+        self.checkouts, self.marked, self.progress = [], [], []
 
     def install(self, monkeypatch):
         monkeypatch.setattr(db, "last_review", lambda conn, repo, pr: self.last)
@@ -115,6 +115,9 @@ class FakeQueue:
         monkeypatch.setattr(db, "save_review", lambda conn, *a: self.saved.append(a))
         monkeypatch.setattr(db, "mark_posted", lambda conn, jid, rid: self.marked.append(rid))
         monkeypatch.setattr(db, "spend_request", lambda conn: 1)
+        monkeypatch.setattr(db, "start_progress", lambda conn, j, base, since: self.progress.append(("start", base, since)))
+        monkeypatch.setattr(db, "record_progress",
+                            lambda conn, j, done, total, cs: self.progress.append((done, total, [(c.path, c.line) for c in cs])))
         monkeypatch.setattr(db, "defer_to_tomorrow", lambda conn, j, detail: self.outcomes.append(("deferred", detail)))
         monkeypatch.setattr(db, "pending_feedback", lambda conn, repo, pr: self.pending)
         monkeypatch.setattr(db, "save_feedback", lambda conn, rows: self.saved.append(rows))
@@ -457,7 +460,7 @@ def test_oversized_diff_gets_one_notice_and_no_retry(monkeypatch):
             return httpx.Response(200, json={"id": 88})
         if req.headers["Accept"] == "application/vnd.github.diff":
             return httpx.Response(406, text="diff too large")
-        return httpx.Response(200, json={"head": {"sha": "abc"}, "state": "open"})
+        return httpx.Response(200, json={"head": {"sha": "abc"}, "base": {"sha": "base0"}, "state": "open"})
 
     gh = GitHub("t", client=httpx.Client(transport=httpx.MockTransport(handler)))
     worker.run_once(None, lambda inst: gh, Scripted(AssertionError("no model call")))
@@ -504,3 +507,16 @@ def test_events_from_other_installations_are_ignored(client, monkeypatch):
     assert send(client, "pull_request", pr_event("opened")).json() == {"ignored": "installation not allowed"}
     monkeypatch.setenv("ALLOWED_INSTALLATIONS", "9")
     assert send(client, "pull_request", pr_event("opened")).json() == {"queued": True}
+
+
+
+# --- live page: progress and comments per batch ------------------------------------
+
+def test_progress_and_comments_are_published_batch_by_batch(monkeypatch):
+    q = FakeQueue([job()], last_sha="old"); q.install(monkeypatch)
+    monkeypatch.setattr(db, "renew_lease", lambda conn, j: True)
+    compare = ("diff --git a/a.py b/a.py\n--- /dev/null\n+++ b/a.py\n@@ -0,0 +1 @@\n+v0 = 0\n")
+    gh = fake_github(diff=TWO_BATCHES, compare=compare)
+    worker.run_once(object(), lambda inst: gh, Scripted(A_COMMENT, '{"comments": []}'))
+    assert q.progress[0] == ("start", "base0", "old")  # incremental: changes since "old"
+    assert q.progress[1:] == [(1, 1, [("a.py", 1)])]  # last batch and "done" are one update

@@ -163,9 +163,11 @@ def review_batch(files: list[FileDiff], llm, result: ReviewResult, context: dict
 
 def review_diff(diff_text: str, llm, max_total_tokens: int = MAX_TOTAL_TOKENS,
                 context_for=None, only_lines: dict[str, set[int]] | None = None,
-                before_batch=None) -> ReviewResult:
+                before_batch=None, after_batch=None) -> ReviewResult:
     """context_for(files) -> {path: usages}; only_lines: review just these lines (re-review after a push);
-    before_batch(): called before each model call (the worker renews its lease there)."""
+    before_batch(): called before each model call (the worker renews its lease there);
+    after_batch(files_done, files_total, result): called after each model call and once at the end
+    (the worker publishes progress and new comments to the live page there)."""
     result = ReviewResult()
     candidates, flagged = [], set()
     for f in parse(diff_text):
@@ -184,7 +186,7 @@ def review_diff(diff_text: str, llm, max_total_tokens: int = MAX_TOTAL_TOKENS,
         candidates.append(f)
     # Usages come from other files: they reach the model too, so they are redacted too.
     context = {p: redact(t) for p, t in (context_for(candidates) if context_for and candidates else {}).items()}
-    spent, batch, batch_cost = 0, [], 0
+    spent, batch, batch_cost, done = 0, [], 0, 0
     for f in risk_order(candidates):
         cost = estimate_tokens(file_block(f, context))
         if cost > MAX_FILE_TOKENS:
@@ -198,6 +200,8 @@ def review_diff(diff_text: str, llm, max_total_tokens: int = MAX_TOTAL_TOKENS,
         if batch and batch_cost + cost > MAX_BATCH_TOKENS:
             before_batch and before_batch()
             review_batch(batch, llm, result, context, flagged)
+            done += len(batch)
+            after_batch and after_batch(done, len(candidates), result)
             batch, batch_cost = [], 0
         batch.append(f)
         batch_cost += cost
@@ -205,4 +209,5 @@ def review_diff(diff_text: str, llm, max_total_tokens: int = MAX_TOTAL_TOKENS,
     if batch:
         before_batch and before_batch()
         review_batch(batch, llm, result, context, flagged)
+    after_batch and after_batch(len(candidates), len(candidates), result)
     return result
