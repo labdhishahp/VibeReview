@@ -124,9 +124,9 @@ def review_pr(job: db.Job, gh: GitHub, llm, conn) -> str | None:
     if review["inline"]:
         try:
             # Keyed by body too: two comments on one line must keep their own ids.
-            ids = {(c["path"], c["line"], c["body"]): c["id"]
+            ids = {(c["path"], c.get("line"), c["body"]): c["id"]
                    for c in gh.review_comments(job.repo, job.pr, review["id"])}
-        except (GitHubError, httpx.HTTPError) as e:
+        except Exception as e:  # best effort: the review is already public, never fail the job here
             log.warning("job %s: posted, but comment ids unavailable (%s); feedback will skip it", job.id, e)
     db.save_review(conn, job.id, llm.model, PROMPT_VERSION, result.prompt_tokens, result.completion_tokens,
                    int((time.monotonic() - started) * 1000),

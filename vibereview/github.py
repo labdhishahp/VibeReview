@@ -53,9 +53,12 @@ class GitHub:
         return self._request("GET", f"/repos/{repo}/compare/{base}...{head}", accept="application/vnd.github.diff").text
 
     def review_comments(self, repo: str, number: int, review_id: int) -> list[dict]:
-        # shortcut: one page of 100; a single review never posts more.
-        return self._request("GET", f"/repos/{repo}/pulls/{number}/reviews/{review_id}/comments",
-                             params={"per_page": 100}).json()
+        """Comments of one review, with their `line`. The per-review endpoint returns a legacy
+        shape without `line`, so this filters the PR's comment list (newest first) instead."""
+        # shortcut: newest 100 comments of the PR; enough for a review that was just posted.
+        comments = self._request("GET", f"/repos/{repo}/pulls/{number}/comments",
+                                 params={"per_page": 100, "sort": "created", "direction": "desc"}).json()
+        return [c for c in comments if c.get("pull_request_review_id") == review_id]
 
     def reactions(self, repo: str, comment_id: int) -> list[dict]:
         return self._request("GET", f"/repos/{repo}/pulls/comments/{comment_id}/reactions",

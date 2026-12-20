@@ -86,9 +86,11 @@ def fake_github(head_sha="abc", state="open", review_status=200, comments_status
         if path.endswith("/reviews"):
             posted.append(json.loads(req.content))
             return httpx.Response(review_status, json={"id": 77})
-        if path.endswith("/reviews/77/comments"):
+        if path.endswith("/pulls/5/comments"):  # real shape: PR-level list, filtered by review id
             body = "🟡 **maintainability** (low): Mock review: set OPENROUTER_API_KEY for real reviews."
-            return httpx.Response(comments_status, json=[{"id": 501, "path": "app/users.py", "line": 11, "body": body}])
+            return httpx.Response(comments_status, json=[
+                {"id": 501, "path": "app/users.py", "line": 11, "body": body, "pull_request_review_id": 77},
+                {"id": 400, "path": "app/users.py", "line": 11, "body": body, "pull_request_review_id": 12}])
         if path.endswith("/reactions"):
             return httpx.Response(200, json=[{"content": c} for c in (reactions or {}).get(path.split("/")[-2], [])])
         if "/compare/" in path:
@@ -486,11 +488,12 @@ def test_two_comments_on_one_line_keep_their_own_ids(monkeypatch):
     q = FakeQueue([job()]); q.install(monkeypatch)
 
     def handler(req):
-        if req.url.path.endswith("/reviews/77/comments"):
+        if req.url.path.endswith("/pulls/5/comments"):
             from vibereview.github import render_comment
             from vibereview.review import Comment
             cs = json.loads(two)["comments"]
             return httpx.Response(200, json=[{"id": 600 + i, "path": c["path"], "line": c["line"],
+                                              "pull_request_review_id": 77,
                                               "body": render_comment(Comment(**c))} for i, c in enumerate(cs)])
         return base(req)
 
@@ -589,3 +592,12 @@ def test_job_not_started_yet_has_no_diffs(live, monkeypatch):
     monkeypatch.setattr(db, "job_with_comments", lambda conn, jid: (live_job(base_sha=None, since_sha=None, status="queued"), []))
     d = live.get("/api/jobs/3", headers=AUTH).json()
     assert d["pr_diff"] is None and d["since_diff"] is None
+
+
+
+def test_comment_ids_come_from_the_pr_list_and_a_bad_shape_never_fails_a_posted_job(monkeypatch):
+    # GitHub's per-review endpoint has no `line` (this broke the first live review).
+    q = FakeQueue([job()]); q.install(monkeypatch)
+    monkeypatch.setattr(GitHub, "review_comments", lambda self, repo, n, rid: [{"id": 1, "path": "x", "body": "b"}] + [{}])
+    worker.run_once(None, lambda inst: fake_github(), MockLLM())
+    assert q.outcomes == [("done", None)] and q.marked == [77]  # posted once, finished, not failed
