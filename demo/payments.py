@@ -20,3 +20,7 @@ def discounted_total(prices, percent):
 
 def refund(customer_id, amount):
     return charge(customer_id, -amount)
+
+
+def receipt(customer_id, amount):
+    return f"Charged {amount} to {customer_id}"
