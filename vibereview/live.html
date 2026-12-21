@@ -35,7 +35,7 @@
 // The token lives in the URL fragment (#t=...): browsers never send fragments to servers or in Referer headers.
 const token = new URLSearchParams(location.hash.slice(1)).get("t") || "";
 const $ = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-let selected = null, tab = "since", lastDetail = null;
+let selected = null, pinned = false, tab = "since", lastDetail = null;
 
 async function api(path) {
   const r = await fetch(path, { headers: { Authorization: "Bearer " + token }, cache: "no-store" });
@@ -50,7 +50,7 @@ function renderJobs(jobs) {
     const title = $("div"); title.append($("b", null, `${j.repo} #${j.pr}`), $("span", "badge " + j.status, j.status));
     const what = j.kind === "feedback" ? "feedback" : (j.since_sha ? "changes since " + j.since_sha.slice(0, 7) : "whole PR");
     row.append(title, $("small", null, `${j.head_sha.slice(0, 7)} · ${what} · ${new Date(j.created_at).toLocaleTimeString()}`));
-    row.onclick = () => { selected = j.id; tab = j.since_sha ? "since" : "pr"; lastDetail = null; refresh(); };
+    row.onclick = () => { selected = j.id; pinned = j.id !== jobs[0].id; tab = j.since_sha ? "since" : "pr"; lastDetail = null; refresh(); };
     box.append(row);
   }
 }
@@ -116,7 +116,12 @@ function renderDetail(d) {
 
 async function refresh() {
   try {
-    renderJobs(await api("/api/jobs"));
+    const jobs = await api("/api/jobs");
+    // Follow the newest job unless the user picked an older one: a new PR shows up by itself.
+    if (jobs.length && !pinned && selected !== jobs[0].id) {
+      selected = jobs[0].id; tab = jobs[0].since_sha ? "since" : "pr"; lastDetail = null;
+    }
+    renderJobs(jobs);
     if (selected != null) {
       const d = await api("/api/jobs/" + selected);
       const key = JSON.stringify([d.job, d.comments.length, !!d.pr_diff]);
@@ -125,8 +130,16 @@ async function refresh() {
     document.getElementById("state").textContent = "live · updated " + new Date().toLocaleTimeString();
   } catch (e) { document.getElementById("state").textContent = "error: " + e.message; }
 }
-if (!token) document.getElementById("state").textContent = "add #t=<DASHBOARD_TOKEN> to the URL";
-else { refresh(); setInterval(refresh, 2000); }
+if (!token) {
+  // No token in the URL: ask for it. It goes into the fragment, which is never sent to the server.
+  document.getElementById("state").textContent = "enter the dashboard token";
+  const form = $("form"); const input = $("input"); input.type = "password"; input.placeholder = "DASHBOARD_TOKEN";
+  input.style.cssText = "width:360px;padding:6px;background:var(--panel);color:var(--text);border:1px solid var(--line)";
+  const go = $("button", null, "Open"); go.style.marginLeft = "8px";
+  form.append(input, go);
+  form.onsubmit = (e) => { e.preventDefault(); location.hash = "t=" + encodeURIComponent(input.value.trim()); location.reload(); };
+  document.getElementById("detail").replaceChildren(form);
+} else { refresh(); setInterval(refresh, 2000); }
 </script>
 </body>
 </html>
