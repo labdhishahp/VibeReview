@@ -35,7 +35,7 @@
 // The token lives in the URL fragment (#t=...): browsers never send fragments to servers or in Referer headers.
 const token = new URLSearchParams(location.hash.slice(1)).get("t") || "";
 const $ = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-let selected = null, pinned = false, tab = "since", lastDetail = null;
+let selected = null, pinned = false, tab = "pr", lastDetail = null;
 
 async function api(path) {
   const r = await fetch(path, { headers: { Authorization: "Bearer " + token }, cache: "no-store" });
@@ -50,7 +50,7 @@ function renderJobs(jobs) {
     const title = $("div"); title.append($("b", null, `${j.repo} #${j.pr}`), $("span", "badge " + j.status, j.status));
     const what = j.kind === "feedback" ? "feedback" : (j.since_sha ? "changes since " + j.since_sha.slice(0, 7) : "whole PR");
     row.append(title, $("small", null, `${j.head_sha.slice(0, 7)} · ${what} · ${new Date(j.created_at).toLocaleTimeString()}`));
-    row.onclick = () => { selected = j.id; pinned = j.id !== jobs[0].id; tab = j.since_sha ? "since" : "pr"; lastDetail = null; refresh(); };
+    row.onclick = () => { selected = j.id; pinned = j.id !== jobs[0].id; tab = "pr"; lastDetail = null; refresh(); };
     box.append(row);
   }
 }
@@ -106,7 +106,7 @@ function renderDetail(d) {
   const bar = $("div", "bar"); const fill = $("i"); fill.style.width = (total ? 100 * done / total : (j.status === "done" ? 100 : 0)) + "%"; bar.append(fill);
   box.append(bar, $("div", "mute", `${done}/${total} files reviewed · ${d.comments.length} comment(s)` + (j.detail ? ` · ${j.detail}` : "")));
   const tabs = $("div", "tabs"); tabs.style.marginTop = "14px";
-  const views = [["pr", "Whole pull request"]]; if (j.since_sha) views.unshift(["since", "Since last review"]);
+  const views = [["pr", "Whole pull request"]]; if (j.since_sha) views.push(["since", "Since last review (new commits)"]);
   for (const [key, label] of views) {
     const b = $("button", tab === key ? "on" : "", label); b.onclick = () => { tab = key; renderDetail(d); }; tabs.append(b);
   }
@@ -119,7 +119,7 @@ async function refresh() {
     const jobs = await api("/api/jobs");
     // Follow the newest job unless the user picked an older one: a new PR shows up by itself.
     if (jobs.length && !pinned && selected !== jobs[0].id) {
-      selected = jobs[0].id; tab = jobs[0].since_sha ? "since" : "pr"; lastDetail = null;
+      selected = jobs[0].id; tab = "pr"; lastDetail = null;  // whole PR first: every comment has its line there
     }
     renderJobs(jobs);
     if (selected != null) {
